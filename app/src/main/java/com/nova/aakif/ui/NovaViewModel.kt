@@ -13,10 +13,13 @@ import com.nova.aakif.data.local.NovaSettings
 import com.nova.aakif.data.local.ThemeMode
 import com.nova.aakif.data.model.CommandConfig
 import com.nova.aakif.data.model.PackStatus
+import com.nova.aakif.data.model.SpeakerModelVariant
 import com.nova.aakif.data.model.VoskVariant
 import com.nova.aakif.voice.NovaVoiceService
 import com.nova.aakif.voice.TtsStatus
 import com.nova.aakif.voice.VoiceEngineState
+import com.nova.aakif.voice.VoiceMatchResult
+import com.nova.aakif.voice.VoiceProfileSummary
 import com.nova.aakif.voice.VoiceUiRuntimeState
 import com.nova.aakif.voice.WakeWordVocabResult
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +45,12 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     val voskStatuses: StateFlow<Map<String, PackStatus>> = app.languagePackRepository.voskStatuses
 
+    val speakerStatuses: StateFlow<Map<String, PackStatus>> = app.languagePackRepository.speakerStatuses
+
+    val vadStatus: StateFlow<PackStatus> = app.languagePackRepository.vadStatus
+
+    val voiceProfileSummary: StateFlow<VoiceProfileSummary> = app.speakerEngine.profileSummary
+
     val history: StateFlow<List<CommandHistoryEntity>> = app.historyRepository.recentHistory
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -62,6 +71,18 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiMessage = MutableStateFlow<String?>(null)
     val uiMessage: StateFlow<String?> = _uiMessage.asStateFlow()
+
+    private val _recordingLevel = MutableStateFlow(0f)
+    val recordingLevel: StateFlow<Float> = _recordingLevel.asStateFlow()
+
+    private val _isRecordingClip = MutableStateFlow(false)
+    val isRecordingClip: StateFlow<Boolean> = _isRecordingClip.asStateFlow()
+
+    private val _lastVoiceTestResult = MutableStateFlow<VoiceMatchResult?>(null)
+    val lastVoiceTestResult: StateFlow<VoiceMatchResult?> = _lastVoiceTestResult.asStateFlow()
+
+    private val _loadedRamSummary = MutableStateFlow("")
+    val loadedRamSummary: StateFlow<String> = _loadedRamSummary.asStateFlow()
 
     init {
         refreshEnvironment()
@@ -208,7 +229,187 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setActiveSpeechLanguage(code: String) {
-        viewModelScope.launch { app.preferences.setActiveSpeechLanguage(code) }
+        viewModelScope.launch {
+            app.preferences.setActiveSpeechLanguage(code)
+            app.sherpaEngine.unloadIfNot(code)
+            if (code != "en") {
+                app.sherpaEngine.preload(code)
+            }
+            refreshRamSummary()
+        }
+    }
+
+    fun refreshRamSummary() {
+        val parts = mutableListOf<String>()
+        app.sherpaEngine.currentLoadedLanguage()?.let { parts.add("Sherpa: ${it.uppercase()}") }
+        if (app.voskEngine.isModelLoaded()) parts.add("Vosk: Loaded")
+        _loadedRamSummary.value = if (parts.isEmpty()) "No heavy models in RAM" else parts.joinToString(" • ")
+    }
+
+    fun preloadModelsNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.preloadActiveModels()
+            refreshRamSummary()
+            _uiMessage.value = "Active models preloaded."
+        }
+    }
+
+    fun unloadUnusedModelsNow() {
+        app.unloadUnusedModels()
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(250L)
+            refreshRamSummary()
+            _uiMessage.value = "Unused language packs unloaded from RAM."
+        }
+    }
+
+    fun downloadSpeakerModel(variant: SpeakerModelVariant) {
+        viewModelScope.launch {
+            val res = app.languagePackRepository.downloadSpeakerModel(variant)
+            _freeStorageBytes.value = withContext(Dispatchers.IO) {
+                app.languagePackRepository.availableInternalBytes()
+            }
+            res.onFailure { _uiMessage.value = it.message ?: "Speaker model download failed." }
+        }
+    }
+
+    fun deleteSpeakerModel(variant: SpeakerModelVariant) {
+        viewModelScope.launch {
+            app.languagePackRepository.deleteSpeakerModel(variant)
+            app.speakerEngine.release()
+            _freeStorageBytes.value = withContext(Dispatchers.IO) {
+                app.languagePackRepository.availableInternalBytes()
+            }
+        }
+    }
+
+    fun downloadSileroVad() {
+        viewModelScope.launch {
+            val res = app.languagePackRepository.downloadSileroVad()
+            _freeStorageBytes.value = withContext(Dispatchers.IO) {
+                app.languagePackRepository.availableInternalBytes()
+            }
+            res.onFailure { _uiMessage.value = it.message ?: "Silero VAD download failed." }
+        }
+    }
+
+    fun deleteSileroVad() {
+        viewModelScope.launch {
+            app.languagePackRepository.deleteSileroVad()
+            app.sileroVadEngine.release()
+            _freeStorageBytes.value = withContext(Dispatchers.IO) {
+                app.languagePackRepository.availableInternalBytes()
+            }
+        }
+    }
+
+    fun setSpeakerModelVariant(variant: SpeakerModelVariant) {
+        viewModelScope.launch { app.preferences.setSpeakerModelVariant(variant) }
+    }
+
+    fun setVoiceLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setVoiceLockEnabled(enabled)
+            if (enabled) app.speakerEngine.preload(settings.value.speakerModelVariant)
+            _uiMessage.value = if (enabled) "Voice Lock enabled." else "Voice Lock disabled."
+        }
+    }
+
+    fun setVoiceLockStrictness(strictness: Float) {
+        viewModelScope.launch { app.preferences.setVoiceLockStrictness(strictness) }
+    }
+
+    fun setVadSensitivity(sensitivity: Float) {
+        viewModelScope.launch { app.preferences.setVadSensitivity(sensitivity) }
+    }
+
+    fun setPauseTimeoutMs(timeoutMs: Long) {
+        viewModelScope.launch { app.preferences.setPauseTimeoutMs(timeoutMs) }
+    }
+
+    suspend fun recordEnrollmentEmbedding(): Result<FloatArray> {
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return Result.failure(IllegalStateException("Microphone permission required."))
+        }
+        _isRecordingClip.value = true
+        return try {
+            val clipRes = app.speakerEngine.recordClip(maxDurationMs = 4500L) { level ->
+                _recordingLevel.value = level
+            }
+            val samples = clipRes.getOrElse { return Result.failure(it) }
+            app.speakerEngine.extractEmbedding(samples, 16000, settings.value.speakerModelVariant)
+        } finally {
+            _isRecordingClip.value = false
+            _recordingLevel.value = 0f
+        }
+    }
+
+    fun saveVoiceProfile(
+        enrolledLanguages: List<String>,
+        quietEmbeddings: List<FloatArray>,
+        noisyEmbeddings: List<FloatArray>,
+        onDone: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val s = settings.value
+            val res = app.speakerEngine.saveEnrolledProfile(
+                triggerWord = s.wakeWord,
+                variant = s.speakerModelVariant,
+                enrolledLanguages = enrolledLanguages,
+                quietEmbeddings = quietEmbeddings,
+                noisyEmbeddings = noisyEmbeddings
+            )
+            res.onSuccess {
+                app.preferences.setVoiceProfileNeedsReenroll(false)
+                app.preferences.setVoiceLockEnabled(true)
+                onDone(true, "Voice profile encrypted and saved on this phone.")
+            }.onFailure {
+                onDone(false, it.message ?: "Could not save voice profile.")
+            }
+        }
+    }
+
+    fun testMyVoice() {
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            _uiMessage.value = "Grant Microphone permission first."
+            return
+        }
+        viewModelScope.launch {
+            _isRecordingClip.value = true
+            try {
+                val clip = app.speakerEngine.recordClip(maxDurationMs = 3500L) { level ->
+                    _recordingLevel.value = level
+                }
+                val samples = clip.getOrElse {
+                    _uiMessage.value = it.message ?: "Recording failed."
+                    return@launch
+                }
+                val s = settings.value
+                _lastVoiceTestResult.value = app.speakerEngine.verifyAudio(
+                    samples = samples,
+                    sampleRate = 16000,
+                    variant = s.speakerModelVariant,
+                    threshold = s.voiceLockStrictness
+                )
+            } finally {
+                _isRecordingClip.value = false
+                _recordingLevel.value = 0f
+            }
+        }
+    }
+
+    fun deleteVoiceProfile() {
+        viewModelScope.launch {
+            app.speakerEngine.deleteProfile()
+            app.preferences.setVoiceLockEnabled(false)
+            app.preferences.setVoiceProfileNeedsReenroll(false)
+            _lastVoiceTestResult.value = null
+            _uiMessage.value = "Voice profile deleted from this phone."
+        }
     }
 
     fun setUiLanguage(code: String) {
@@ -229,9 +430,16 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveWakeWord(phrase: String) {
         viewModelScope.launch {
+            val oldPhrase = settings.value.wakeWord
             app.preferences.setWakeWord(phrase)
             checkWakeWordVocabulary(phrase, settings.value.voskVariant)
-            _uiMessage.value = "Wake phrase saved."
+            _uiMessage.value = if (!oldPhrase.equals(phrase.trim(), ignoreCase = true) &&
+                app.speakerEngine.isProfileEnrolled()
+            ) {
+                "Wake phrase updated. Please re-enroll My Voice Only for the new trigger word."
+            } else {
+                "Wake phrase saved."
+            }
         }
     }
 

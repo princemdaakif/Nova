@@ -47,6 +47,7 @@ import com.nova.aakif.ui.screens.HomeScreen
 import com.nova.aakif.ui.screens.LanguagesScreen
 import com.nova.aakif.ui.screens.PermissionsScreen
 import com.nova.aakif.ui.screens.SettingsScreen
+import com.nova.aakif.ui.screens.VoiceLockScreen
 import com.nova.aakif.ui.theme.NovaTheme
 
 object NovaRoutes {
@@ -55,6 +56,7 @@ object NovaRoutes {
     const val SETUP = "setup"
     const val SETTINGS = "settings"
     const val JSON_EDITOR = "json_editor"
+    const val VOICE_LOCK = "voice_lock"
 }
 
 private data class NavTab(
@@ -70,6 +72,13 @@ fun NovaApp(viewModel: NovaViewModel) {
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val packStatuses by viewModel.packStatuses.collectAsStateWithLifecycle()
     val voskStatuses by viewModel.voskStatuses.collectAsStateWithLifecycle()
+    val speakerStatuses by viewModel.speakerStatuses.collectAsStateWithLifecycle()
+    val vadStatus by viewModel.vadStatus.collectAsStateWithLifecycle()
+    val voiceProfileSummary by viewModel.voiceProfileSummary.collectAsStateWithLifecycle()
+    val recordingLevel by viewModel.recordingLevel.collectAsStateWithLifecycle()
+    val isRecordingClip by viewModel.isRecordingClip.collectAsStateWithLifecycle()
+    val lastVoiceTestResult by viewModel.lastVoiceTestResult.collectAsStateWithLifecycle()
+    val loadedRamSummary by viewModel.loadedRamSummary.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val ttsStatus by viewModel.ttsStatus.collectAsStateWithLifecycle()
     val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
@@ -115,8 +124,9 @@ fun NovaApp(viewModel: NovaViewModel) {
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
         NovaTheme(themeMode = settings.themeMode) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val useRail = maxWidth >= 600.dp && currentRoute != NovaRoutes.JSON_EDITOR
-                val showBottomBar = !useRail && currentRoute != NovaRoutes.JSON_EDITOR
+                val isSecondaryScreen = currentRoute == NovaRoutes.JSON_EDITOR || currentRoute == NovaRoutes.VOICE_LOCK
+                val useRail = maxWidth >= 600.dp && !isSecondaryScreen
+                val showBottomBar = !useRail && !isSecondaryScreen
 
                 Scaffold(
                     contentWindowInsets = WindowInsets.safeDrawing,
@@ -165,6 +175,11 @@ fun NovaApp(viewModel: NovaViewModel) {
                                 startDestination = if (settings.onboardingCompleted) NovaRoutes.HOME else NovaRoutes.SETUP
                             ) {
                                 composable(NovaRoutes.HOME) {
+                                    val lockBadge = when {
+                                        settings.voiceProfileNeedsReenroll && voiceProfileSummary.enrolled -> "Voice Lock: Re-enroll needed"
+                                        settings.voiceLockEnabled && voiceProfileSummary.enrolled -> "My Voice Only: ON"
+                                        else -> ""
+                                    }
                                     HomeScreen(
                                         strings = strings,
                                         settings = settings,
@@ -173,6 +188,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         history = history,
                                         ttsStatus = ttsStatus,
                                         isAccessibilityConnected = isAccessibilityConnected,
+                                        voiceLockBadge = lockBadge,
                                         onMicTap = { viewModel.onMicTapped() },
                                         onToggleService = { viewModel.toggleWakeService() },
                                         onSelectSpeechLanguage = { viewModel.setActiveSpeechLanguage(it) },
@@ -182,6 +198,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         onPickDisambiguation = { viewModel.pickDisambiguation(it) },
                                         onOpenLanguages = { navigateToTab(NovaRoutes.LANGUAGES) },
                                         onOpenSetup = { navigateToTab(NovaRoutes.SETUP) },
+                                        onOpenVoiceLock = { navController.navigate(NovaRoutes.VOICE_LOCK) },
                                         onInstallTtsVoice = { viewModel.openTtsInstaller() },
                                         onDismissTtsMissing = { viewModel.dismissMissingTts() },
                                         onDeleteHistoryItem = { viewModel.deleteHistoryItem(it) },
@@ -228,6 +245,9 @@ fun NovaApp(viewModel: NovaViewModel) {
                                     SettingsScreen(
                                         strings = strings,
                                         settings = settings,
+                                        voiceProfileSummary = voiceProfileSummary,
+                                        vadStatus = vadStatus,
+                                        loadedRamSummary = loadedRamSummary,
                                         wakeVocabResult = wakeVocabResult,
                                         onWakePhraseDraftChanged = { viewModel.checkWakeWordVocabulary(it) },
                                         onSaveWakePhrase = { viewModel.saveWakeWord(it) },
@@ -235,11 +255,42 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         onSelectThemeMode = { viewModel.setThemeMode(it) },
                                         onToggleSpeakResponses = { viewModel.setSpeakResponses(it) },
                                         onToggleStartOnBoot = { viewModel.setStartOnBoot(it) },
+                                        onVadSensitivityChanged = { viewModel.setVadSensitivity(it) },
+                                        onPauseTimeoutChanged = { viewModel.setPauseTimeoutMs(it) },
+                                        onDownloadVad = { viewModel.downloadSileroVad() },
+                                        onUnloadUnusedModels = { viewModel.unloadUnusedModelsNow() },
+                                        onOpenVoiceLock = { navController.navigate(NovaRoutes.VOICE_LOCK) },
                                         onOpenCommandJsonEditor = { code ->
                                             jsonEditorLanguage = code
                                             navController.navigate(NovaRoutes.JSON_EDITOR)
                                         },
                                         onOpenSetupChecklist = { navigateToTab(NovaRoutes.SETUP) }
+                                    )
+                                }
+
+                                composable(NovaRoutes.VOICE_LOCK) {
+                                    VoiceLockScreen(
+                                        settings = settings,
+                                        profileSummary = voiceProfileSummary,
+                                        speakerStatuses = speakerStatuses,
+                                        vadStatus = vadStatus,
+                                        isRecording = isRecordingClip,
+                                        recordingLevel = recordingLevel,
+                                        lastTestResult = lastVoiceTestResult,
+                                        onDownloadSpeakerModel = { viewModel.downloadSpeakerModel(it) },
+                                        onDeleteSpeakerModel = { viewModel.deleteSpeakerModel(it) },
+                                        onSelectSpeakerModel = { viewModel.setSpeakerModelVariant(it) },
+                                        onDownloadVad = { viewModel.downloadSileroVad() },
+                                        onCancelDownload = { viewModel.cancelDownload(it) },
+                                        onRecordEmbedding = { viewModel.recordEnrollmentEmbedding() },
+                                        onSaveProfile = { langs, quiet, noisy, cb ->
+                                            viewModel.saveVoiceProfile(langs, quiet, noisy, cb)
+                                        },
+                                        onTestVoice = { viewModel.testMyVoice() },
+                                        onToggleVoiceLock = { viewModel.setVoiceLockEnabled(it) },
+                                        onChangeStrictness = { viewModel.setVoiceLockStrictness(it) },
+                                        onDeleteProfile = { viewModel.deleteVoiceProfile() },
+                                        onBack = { navController.popBackStack() }
                                     )
                                 }
 

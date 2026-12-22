@@ -24,6 +24,24 @@ Nova is a privacy-first, offline native Android assistant built with Kotlin and 
   - Global navigation: Scroll up/down, Swipe left/right, Back, Home, Recents.
   - Device actions: Call, WhatsApp, SMS, Set Alarm, Torch on/off, Volume up/down/mute, Media play/pause/next/previous.
   - Smart disambiguation when multiple apps or contacts match, and mandatory explicit confirmation before calling, sending messages, deleting, or buying/paying.
+- **My Voice Only (Offline Speaker Verification)**:
+  - Verifies your voice on the wake word, every command, and every confirmation (including `"yes"`) using `sherpa-onnx` speaker embedding models (WeSpeaker ResNet34 or NVIDIA NeMo TitaNet-Small).
+  - Enroll your trigger word and sentences in quiet and noisy places across your chosen languages.
+  - Silently ignores other speakers; if unsure, asks you to repeat and takes no action.
+  - Stores only the encrypted voice profile on-device (Android Keystore AES-256-GCM) — never uploaded.
+  - Voice Lock settings (enable, strictness slider, test, re-record, delete) require fingerprint or screen lock; changing the trigger word prompts re-enrollment.
+  - Risky actions (calls, messages, deleting, disabling Location, and security settings) also require the phone to be unlocked.
+- **System Settings by Voice**:
+  - Direct API control for brightness, volume %, ringer/vibrate/silent/DND, screen timeout, and auto-rotate.
+  - Panel + Accessibility toggle with result verification for Wi-Fi, Bluetooth, mobile data, hotspot, location, and airplane mode (with confirmation before actions that could disconnect or lock you out).
+  - Say `"open <setting> settings"` to jump directly to any settings page.
+- **Speech, VAD & Speed**:
+  - Offline Silero VAD (with adaptive RMS fallback) skips silence and background noise.
+  - Configurable sensitivity and pause-wait slider (default ~1.5s) so short pauses or `"umm, ahh"` don't cut you off.
+  - Live partial text previews, preloaded active models, fast execution of simple commands after voice verification, and one-tap/automatic unloading of unused language packs to save RAM.
+- **Reliable After Reboot**:
+  - Restarts listening immediately after the first unlock when Android allows (or via `VoiceInteractionService` when Nova is the default assistant).
+  - If Android blocks background microphone launch, displays a high-priority `"Tap to start Nova"` notification. Never types or stores your lock PIN or password.
 
 ---
 
@@ -70,7 +88,7 @@ All command trigger words, filler words, and self-correction phrases are stored 
 - **Typing & Search**: `"type hello world"`, `"type hello into 3"`, `"search wireless headphones"`
 - **Navigation**: `"scroll down"`, `"scroll up"`, `"swipe left"`, `"swipe right"`, `"back"`, `"home"`, `"recents"`
 - **Communication (with confirmation)**: `"call Rahul"`, `"WhatsApp Amma saying reached home"`, `"SMS Priya saying on my way"`
-- **Device & Media**: `"set alarm for 7 am"`, `"torch on"`, `"torch off"`, `"volume up"`, `"volume mute"`, `"play"`, `"pause"`, `"next song"`
+- **Device & Media**: `"set alarm for 7 am"`, `"torch on"`, `"torch off"`, `"volume up"`, `"volume 40%"`, `"brightness 70%"`, `"silent mode"`, `"do not disturb on"`, `"screen timeout 2 minutes"`, `"auto rotate off"`, `"turn off wifi"`, `"open bluetooth settings"`, `"play"`, `"pause"`, `"next song"`
 
 ---
 
@@ -86,7 +104,10 @@ During onboarding (**Setup** tab), Nova shows a reason and live status tick for 
 6. **Accessibility Service**: Powers cross-app button discovery, tapping, scrolling, typing, and `"Show numbers"` overlays.
 7. **Display Over Other Apps (`SYSTEM_ALERT_WINDOW`)**: Fallback overlay permission for status banners.
 8. **Ignore Battery Optimization**: Keeps offline wake-word listening reliable in the background.
-9. **Default Digital Assistant**: Allows launching Nova from system assistant gestures.
+9. **Default Digital Assistant**: Allows launching Nova from system assistant gestures and restoring listening after reboot.
+10. **Modify System Settings (`WRITE_SETTINGS`)**: Adjusts brightness, screen timeout, and auto-rotate by voice.
+11. **Do Not Disturb Access (`ACCESS_NOTIFICATION_POLICY`)**: Enables ringer/silent/DND control by voice.
+12. **Biometrics / Screen Lock (`USE_BIOMETRIC`)**: Protects Voice Lock settings from unauthorized changes.
 
 ---
 
@@ -141,6 +162,8 @@ During onboarding (**Setup** tab), Nova shows a reason and live status tick for 
 
 - **IndicConformer Speech Recognition Models**: [AI4Bharat IndicConformer](https://huggingface.co/ai4bharat) quantized & packaged for `sherpa-onnx` by [NiranjanYadavIN/indicconformer-sherpa-onnx](https://huggingface.co/NiranjanYadavIN/indicconformer-sherpa-onnx)
 - **Offline ONNX Speech Runtime**: [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
+- **Speaker Verification Models**: WeSpeaker ResNet34 (`wespeaker_en_voxceleb_resnet34.onnx`) and NVIDIA NeMo TitaNet-Small (`nemo_en_titanet_small.onnx`) via [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models)
+- **Voice Activity Detection**: Silero VAD (`silero_vad.onnx`) via [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)
 - **Offline Wake Word & English Fallback**: [Alpha Cephei Vosk](https://alphacephei.com/vosk/) (`vosk-android`)
 
 ---

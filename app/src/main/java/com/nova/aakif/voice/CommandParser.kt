@@ -1,5 +1,7 @@
 package com.nova.aakif.voice
 
+import com.nova.aakif.actions.RingerTarget
+import com.nova.aakif.actions.SettingToggleTarget
 import com.nova.aakif.data.model.CommandConfig
 
 sealed interface NovaIntent {
@@ -27,6 +29,14 @@ sealed interface NovaIntent {
     data class SetAlarm(val timeText: String) : NovaIntent
     data class ToggleTorch(val enable: Boolean) : NovaIntent
     data class AdjustVolume(val direction: VolumeDirection) : NovaIntent
+    data class SetVolumePercent(val percent: Int) : NovaIntent
+    data class SetBrightnessPercent(val percent: Int) : NovaIntent
+    data class AdjustBrightness(val up: Boolean) : NovaIntent
+    data class SetRingerMode(val target: RingerTarget) : NovaIntent
+    data class SetScreenTimeout(val seconds: Int) : NovaIntent
+    data class SetAutoRotate(val enable: Boolean) : NovaIntent
+    data class ToggleSystemSetting(val target: SettingToggleTarget, val enable: Boolean) : NovaIntent
+    data class OpenSettingPage(val query: String) : NovaIntent
     data class MediaControl(val action: MediaAction) : NovaIntent
     data object ConfirmYes : NovaIntent
     data object ConfirmNo : NovaIntent
@@ -66,7 +76,8 @@ object CommandParser {
             if (matchesAnyExactOrPrefix(text, configs, "confirm_no")) return NovaIntent.ConfirmNo
         }
 
-        // 3. Exact or simple global commands
+        // 3. Exact or simple global commands + fast-path system settings
+        parseSystemSettingIntent(text)?.let { return it }
         if (matchesAnyExactOrContains(text, configs, "show_numbers")) return NovaIntent.ShowNumbers
         if (matchesAnyExactOrContains(text, configs, "hide_numbers")) return NovaIntent.HideNumbers
         if (matchesAnyExactOrContains(text, configs, "open_last_contact")) return NovaIntent.OpenLastContact
@@ -243,6 +254,96 @@ object CommandParser {
         val lower = text.lowercase()
         for ((word, value) in wordNumbers) {
             if (lower.split(Regex("\\s+")).contains(word)) return value
+        }
+        return null
+    }
+
+    private fun parseSystemSettingIntent(rawText: String): NovaIntent? {
+        val lower = rawText.lowercase().trim()
+
+        // "open <setting> settings"
+        val openSettingRegex = Regex("^(?:open|show|go to)\\s+(.+?)\\s+settings?$")
+        openSettingRegex.find(lower)?.let { m ->
+            val target = m.groupValues[1].trim()
+            if (target.isNotEmpty()) return NovaIntent.OpenSettingPage(target)
+        }
+        if (lower == "open settings" || lower == "settings" || lower == "सेटिंग्स खोलो") {
+            return NovaIntent.OpenSettingPage("settings")
+        }
+
+        // Brightness
+        if (lower.contains("brightness") || lower.contains("ब्राइटनेस") || lower.contains("रोशनी")) {
+            val pct = extractNumber(lower)
+            return when {
+                pct != null -> NovaIntent.SetBrightnessPercent(pct)
+                lower.contains("max") || lower.contains("full") || lower.contains("100") -> NovaIntent.SetBrightnessPercent(100)
+                lower.contains("min") || lower.contains("low") -> NovaIntent.SetBrightnessPercent(15)
+                lower.contains("up") || lower.contains("increase") || lower.contains("higher") || lower.contains("बढ़ाओ") ->
+                    NovaIntent.AdjustBrightness(up = true)
+                lower.contains("down") || lower.contains("decrease") || lower.contains("lower") || lower.contains("कम") ->
+                    NovaIntent.AdjustBrightness(up = false)
+                else -> NovaIntent.OpenSettingPage("display")
+            }
+        }
+
+        // Volume percent
+        if ((lower.contains("volume") || lower.contains("वॉल्यूम")) && extractNumber(lower) != null) {
+            return NovaIntent.SetVolumePercent(extractNumber(lower)!!.coerceIn(0, 100))
+        }
+
+        // Ringer / Silent / Vibrate / DND
+        if (lower.contains("do not disturb") || lower.contains("dnd")) {
+            val off = lower.contains("off") || lower.contains("disable") || lower.contains("बंद")
+            return NovaIntent.SetRingerMode(if (off) RingerTarget.DND_OFF else RingerTarget.DND_ON)
+        }
+        if (lower.contains("vibrate mode") || lower == "vibrate" || lower.contains("ringer vibrate") || lower.contains("वाइब्रेट")) {
+            return NovaIntent.SetRingerMode(RingerTarget.VIBRATE)
+        }
+        if (lower.contains("silent mode") || lower.contains("ringer silent") || lower.contains("साइलेंट")) {
+            return NovaIntent.SetRingerMode(RingerTarget.SILENT)
+        }
+        if (lower.contains("ring mode") || lower.contains("normal mode") || lower.contains("unmute ringer") || lower.contains("sound on")) {
+            return NovaIntent.SetRingerMode(RingerTarget.NORMAL)
+        }
+
+        // Screen timeout
+        if (lower.contains("screen timeout") || lower.contains("sleep timeout") || lower.contains("स्क्रीन टाइमआउट")) {
+            val n = extractNumber(lower)
+            if (n != null) {
+                val seconds = if (lower.contains("min") || lower.contains("मिनट")) n * 60 else n
+                return NovaIntent.SetScreenTimeout(seconds)
+            }
+            return NovaIntent.OpenSettingPage("display")
+        }
+
+        // Auto-rotate
+        if (lower.contains("auto rotate") || lower.contains("auto-rotate") || lower.contains("rotation")) {
+            val enable = !(lower.contains("off") || lower.contains("disable") || lower.contains("lock") || lower.contains("बंद"))
+            return NovaIntent.SetAutoRotate(enable)
+        }
+
+        // Connectivity / Panel toggles
+        val enableWord = when {
+            Regex("\\b(off|disable|disconnect|stop)\\b").containsMatchIn(lower) || lower.contains("बंद") -> false
+            Regex("\\b(on|enable|connect|start)\\b").containsMatchIn(lower) ||
+                lower.contains("चालू") || lower.contains("ऑन") -> true
+            else -> null
+        }
+        if (enableWord != null) {
+            when {
+                lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("वाईफाई") || lower.contains("वाई-फाई") ->
+                    return NovaIntent.ToggleSystemSetting(SettingToggleTarget.WIFI, enableWord)
+                lower.contains("bluetooth") || lower.contains("ब्लूटूथ") ->
+                    return NovaIntent.ToggleSystemSetting(SettingToggleTarget.BLUETOOTH, enableWord)
+                lower.contains("mobile data") || lower.contains("cellular") || lower.contains("मोबाइल डेटा") ->
+                    return NovaIntent.ToggleSystemSetting(SettingToggleTarget.MOBILE_DATA, enableWord)
+                lower.contains("hotspot") || lower.contains("हॉटस्पॉट") ->
+                    return NovaIntent.ToggleSystemSetting(SettingToggleTarget.HOTSPOT, enableWord)
+                lower.contains("location") || lower.contains("gps") || lower.contains("लोकेशन") ->
+                    return NovaIntent.ToggleSystemSetting(SettingToggleTarget.LOCATION, enableWord)
+                lower.contains("airplane") || lower.contains("aeroplane") || lower.contains("flight mode") || lower.contains("एयरप्लेन") ->
+                    return NovaIntent.ToggleSystemSetting(SettingToggleTarget.AIRPLANE_MODE, enableWord)
+            }
         }
         return null
     }

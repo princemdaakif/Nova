@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.nova.aakif.accessibility.NovaAccessibilityService
 import com.nova.aakif.accessibility.NumberedNode
 import com.nova.aakif.data.local.NovaPreferences
+import com.nova.aakif.voice.BiometricGate
 import com.nova.aakif.voice.MediaAction
 import com.nova.aakif.voice.NovaIntent
 import com.nova.aakif.voice.TransliterationMatcher
@@ -52,6 +53,14 @@ sealed interface PendingConfirmation {
     data class RiskyTap(val label: String, val targetNumber: Int? = null, val targetQuery: String? = null) :
         PendingConfirmation {
         override val summary: String = "Confirm action on \"$label\"?"
+    }
+
+    data class ToggleSetting(val target: SettingToggleTarget, val enable: Boolean) : PendingConfirmation {
+        override val summary: String = "Turn ${if (enable) "ON" else "OFF"} ${target.displayName}?"
+    }
+
+    data class OpenSecuritySettings(val query: String) : PendingConfirmation {
+        override val summary: String = "Open Security settings (unlock required)?"
     }
 }
 
@@ -90,8 +99,19 @@ data class ExecutionOutcome(
 
 class DeviceActionExecutor(
     private val context: Context,
-    private val preferences: NovaPreferences
+    private val preferences: NovaPreferences,
+    private val systemSettingsController: SystemSettingsController = SystemSettingsController(context)
 ) {
+
+    private fun requireUnlockedForRisky(actionLabel: String): ExecutionOutcome? {
+        if (BiometricGate.isPhoneLocked(context)) {
+            return ExecutionOutcome(
+                succeeded = false,
+                responseText = "Please unlock your phone first to $actionLabel."
+            )
+        }
+        return null
+    }
 
     suspend fun execute(
         intent: NovaIntent,
@@ -126,12 +146,70 @@ class DeviceActionExecutor(
             is NovaIntent.OpenApp -> openAppByQuery(intent.query)
             NovaIntent.ReopenLastApp -> reopenLastApp()
             NovaIntent.OpenLastContact -> openLastContact()
-            is NovaIntent.CallContact -> prepareContactAction(intent.contactQuery, ContactActionKind.CALL)
-            is NovaIntent.SendWhatsApp -> prepareContactAction(intent.contactQuery, ContactActionKind.WHATSAPP, intent.message)
-            is NovaIntent.SendSms -> prepareContactAction(intent.contactQuery, ContactActionKind.SMS, intent.message)
+            is NovaIntent.CallContact -> {
+                requireUnlockedForRisky("place a call")
+                    ?: prepareContactAction(intent.contactQuery, ContactActionKind.CALL)
+            }
+            is NovaIntent.SendWhatsApp -> {
+                requireUnlockedForRisky("send a WhatsApp message")
+                    ?: prepareContactAction(intent.contactQuery, ContactActionKind.WHATSAPP, intent.message)
+            }
+            is NovaIntent.SendSms -> {
+                requireUnlockedForRisky("send an SMS")
+                    ?: prepareContactAction(intent.contactQuery, ContactActionKind.SMS, intent.message)
+            }
             is NovaIntent.SetAlarm -> setAlarm(intent.timeText)
             is NovaIntent.ToggleTorch -> toggleTorch(intent.enable)
             is NovaIntent.AdjustVolume -> adjustVolume(intent.direction)
+            is NovaIntent.SetVolumePercent -> {
+                val (ok, msg) = systemSettingsController.setVolumePercent(intent.percent)
+                ExecutionOutcome(ok, msg)
+            }
+            is NovaIntent.SetBrightnessPercent -> {
+                val (ok, msg) = systemSettingsController.setBrightnessPercent(intent.percent)
+                ExecutionOutcome(ok, msg)
+            }
+            is NovaIntent.AdjustBrightness -> {
+                val (ok, msg) = systemSettingsController.adjustBrightness(intent.up)
+                ExecutionOutcome(ok, msg)
+            }
+            is NovaIntent.SetRingerMode -> {
+                val (ok, msg) = systemSettingsController.setRingerOrDnd(intent.target)
+                ExecutionOutcome(ok, msg)
+            }
+            is NovaIntent.SetScreenTimeout -> {
+                val (ok, msg) = systemSettingsController.setScreenTimeoutSeconds(intent.seconds)
+                ExecutionOutcome(ok, msg)
+            }
+            is NovaIntent.SetAutoRotate -> {
+                val (ok, msg) = systemSettingsController.setAutoRotate(intent.enable)
+                ExecutionOutcome(ok, msg)
+            }
+            is NovaIntent.ToggleSystemSetting -> {
+                val couldDisconnect = (intent.target == SettingToggleTarget.AIRPLANE_MODE && intent.enable) ||
+                    (intent.target != SettingToggleTarget.AIRPLANE_MODE && !intent.enable && intent.target.riskOfDisconnect)
+                if (couldDisconnect) {
+                    val pending = PendingConfirmation.ToggleSetting(intent.target, intent.enable)
+                    ExecutionOutcome(
+                        succeeded = true,
+                        responseText = "${pending.summary} This may disconnect your device. Say \"Yes\" to confirm or \"No\" to cancel.",
+                        pendingConfirmation = pending
+                    )
+                } else {
+                    val (ok, msg) = systemSettingsController.togglePanelSetting(intent.target, intent.enable)
+                    ExecutionOutcome(ok, msg)
+                }
+            }
+            is NovaIntent.OpenSettingPage -> {
+                val lowerQ = intent.query.lowercase()
+                val isSecurity = lowerQ.contains("security") || lowerQ.contains("lock") ||
+                    lowerQ.contains("biometric") || lowerQ.contains("privacy") || lowerQ.contains("password")
+                if (isSecurity) {
+                    requireUnlockedForRisky("open Security settings")?.let { return it }
+                }
+                val (ok, msg) = systemSettingsController.openSettingPage(intent.query)
+                ExecutionOutcome(ok, msg)
+            }
             is NovaIntent.MediaControl -> controlMedia(intent.action)
 
             // Accessibility actions
@@ -160,7 +238,7 @@ class DeviceActionExecutor(
                 if (intent.text.isBlank()) {
                     ExecutionOutcome(false, "Didn't catch anything. Please try again.")
                 } else {
-                    ExecutionOutcome(false, "Unsure how to handle \"${intent.text}\". Try saying \"Show numbers\" or \"Open <app>\".")
+                    ExecutionOutcome(false, "Unsure how to handle \"${intent.text}\". Try saying \"Show numbers\", \"Brightness 70%\", or \"Open <app>\".")
                 }
             }
         }
@@ -168,10 +246,17 @@ class DeviceActionExecutor(
 
     private suspend fun executeConfirmed(confirmation: PendingConfirmation): ExecutionOutcome {
         return when (confirmation) {
-            is PendingConfirmation.Call -> performCall(confirmation.contact)
-            is PendingConfirmation.SendSms -> performSms(confirmation.contact, confirmation.message)
-            is PendingConfirmation.SendWhatsApp -> performWhatsApp(confirmation.contact, confirmation.message)
+            is PendingConfirmation.Call -> {
+                requireUnlockedForRisky("place a call") ?: performCall(confirmation.contact)
+            }
+            is PendingConfirmation.SendSms -> {
+                requireUnlockedForRisky("send an SMS") ?: performSms(confirmation.contact, confirmation.message)
+            }
+            is PendingConfirmation.SendWhatsApp -> {
+                requireUnlockedForRisky("send a WhatsApp message") ?: performWhatsApp(confirmation.contact, confirmation.message)
+            }
             is PendingConfirmation.RiskyTap -> {
+                requireUnlockedForRisky("complete \"${confirmation.label}\"")?.let { return it }
                 val acc = NovaAccessibilityService.instance
                     ?: return ExecutionOutcome(false, "Accessibility service is not connected.")
                 val res = if (confirmation.targetNumber != null) {
@@ -180,6 +265,18 @@ class DeviceActionExecutor(
                     acc.tapByText(confirmation.targetQuery.orEmpty(), bypassRiskCheck = true)
                 }
                 ExecutionOutcome(res.success, res.message)
+            }
+            is PendingConfirmation.ToggleSetting -> {
+                if (!confirmation.enable && confirmation.target == SettingToggleTarget.LOCATION) {
+                    requireUnlockedForRisky("turn off Location")?.let { return it }
+                }
+                val (ok, msg) = systemSettingsController.togglePanelSetting(confirmation.target, confirmation.enable)
+                ExecutionOutcome(ok, msg)
+            }
+            is PendingConfirmation.OpenSecuritySettings -> {
+                requireUnlockedForRisky("open Security settings")?.let { return it }
+                val (ok, msg) = systemSettingsController.openSettingPage(confirmation.query)
+                ExecutionOutcome(ok, msg)
             }
         }
     }

@@ -5,6 +5,8 @@ import android.os.StatFs
 import com.nova.aakif.data.model.LanguageCatalog
 import com.nova.aakif.data.model.LanguageInfo
 import com.nova.aakif.data.model.PackStatus
+import com.nova.aakif.data.model.SileroVadModelInfo
+import com.nova.aakif.data.model.SpeakerModelVariant
 import com.nova.aakif.data.model.VoskVariant
 import com.nova.aakif.data.model.formatByteSize
 import kotlinx.coroutines.CancellationException
@@ -52,11 +54,25 @@ class LanguagePackRepository(private val context: Context) {
         File(modelsRoot, "vosk").apply { mkdirs() }
     }
 
+    private val speakerRoot: File by lazy {
+        File(modelsRoot, "speaker").apply { mkdirs() }
+    }
+
+    private val vadRoot: File by lazy {
+        File(modelsRoot, "vad").apply { mkdirs() }
+    }
+
     private val _packStatuses = MutableStateFlow<Map<String, PackStatus>>(emptyMap())
     val packStatuses: StateFlow<Map<String, PackStatus>> = _packStatuses.asStateFlow()
 
     private val _voskStatuses = MutableStateFlow<Map<String, PackStatus>>(emptyMap())
     val voskStatuses: StateFlow<Map<String, PackStatus>> = _voskStatuses.asStateFlow()
+
+    private val _speakerStatuses = MutableStateFlow<Map<String, PackStatus>>(emptyMap())
+    val speakerStatuses: StateFlow<Map<String, PackStatus>> = _speakerStatuses.asStateFlow()
+
+    private val _vadStatus = MutableStateFlow<PackStatus>(PackStatus.NotInstalled)
+    val vadStatus: StateFlow<PackStatus> = _vadStatus.asStateFlow()
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
@@ -89,6 +105,22 @@ class LanguagePackRepository(private val context: Context) {
             voskMap[variant.id] = inspectVoskStatus(variant)
         }
         _voskStatuses.value = voskMap
+
+        val spkMap = linkedMapOf<String, PackStatus>()
+        for (variant in SpeakerModelVariant.entries) {
+            val existing = _speakerStatuses.value[variant.id]
+            if (existing is PackStatus.Downloading || existing is PackStatus.Verifying) {
+                spkMap[variant.id] = existing
+                continue
+            }
+            spkMap[variant.id] = inspectOnnxFileStatus(getSpeakerModelFile(variant), variant.expectedBytes)
+        }
+        _speakerStatuses.value = spkMap
+
+        val curVad = _vadStatus.value
+        if (curVad !is PackStatus.Downloading && curVad !is PackStatus.Verifying) {
+            _vadStatus.value = inspectOnnxFileStatus(getSileroVadFile(), SileroVadModelInfo.EXPECTED_BYTES)
+        }
     }
 
     private fun inspectSherpaPackStatus(lang: LanguageInfo): PackStatus {
@@ -424,11 +456,126 @@ class LanguagePackRepository(private val context: Context) {
         }
     }
 
+    fun getSpeakerModelFile(variant: SpeakerModelVariant): File =
+        File(speakerRoot, variant.fileName)
+
+    fun getValidSpeakerModelFile(variant: SpeakerModelVariant): File? {
+        val file = getSpeakerModelFile(variant)
+        return if (isOnnxFileValid(file, variant.expectedBytes)) file else null
+    }
+
+    fun getSileroVadFile(): File = File(vadRoot, SileroVadModelInfo.FILE_NAME)
+
+    fun getValidSileroVadFile(): File? {
+        val file = getSileroVadFile()
+        return if (isOnnxFileValid(file, SileroVadModelInfo.EXPECTED_BYTES)) file else null
+    }
+
+    suspend fun downloadSpeakerModel(variant: SpeakerModelVariant): Result<Unit> =
+        downloadSingleOnnx(
+            key = variant.id,
+            url = variant.url,
+            destination = getSpeakerModelFile(variant),
+            expectedBytes = variant.expectedBytes,
+            label = variant.displayName,
+            onStatus = { updateSpeakerStatus(variant.id, it) }
+        )
+
+    suspend fun deleteSpeakerModel(variant: SpeakerModelVariant) = withContext(Dispatchers.IO) {
+        activeJobs.remove(variant.id)?.cancel()
+        getSpeakerModelFile(variant).delete()
+        updateSpeakerStatus(variant.id, PackStatus.NotInstalled)
+    }
+
+    suspend fun downloadSileroVad(): Result<Unit> =
+        downloadSingleOnnx(
+            key = SileroVadModelInfo.ID,
+            url = SileroVadModelInfo.URL,
+            destination = getSileroVadFile(),
+            expectedBytes = SileroVadModelInfo.EXPECTED_BYTES,
+            label = SileroVadModelInfo.DISPLAY_NAME,
+            onStatus = { _vadStatus.value = it }
+        )
+
+    suspend fun deleteSileroVad() = withContext(Dispatchers.IO) {
+        activeJobs.remove(SileroVadModelInfo.ID)?.cancel()
+        getSileroVadFile().delete()
+        _vadStatus.value = PackStatus.NotInstalled
+    }
+
+    private suspend fun downloadSingleOnnx(
+        key: String,
+        url: String,
+        destination: File,
+        expectedBytes: Long,
+        label: String,
+        onStatus: (PackStatus) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (activeJobs[key]?.isActive == true) return@withContext Result.success(Unit)
+        val requiredBytes = expectedBytes + (10L * 1024L * 1024L)
+        val freeBytes = availableInternalBytes()
+        if (freeBytes > 0L && freeBytes < requiredBytes) {
+            val msg = "Low storage: need ${formatByteSize(requiredBytes)}, only ${formatByteSize(freeBytes)} free."
+            onStatus(PackStatus.Error(msg))
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        destination.parentFile?.mkdirs()
+        val tmpFile = File(destination.parentFile, "${destination.name}.tmp")
+        return@withContext runCatching {
+            onStatus(PackStatus.Downloading(0.01f, 0L, expectedBytes))
+            downloadFileWithProgress(url, tmpFile) { read, total ->
+                val denom = if (total > 0L) total else expectedBytes
+                val prog = (read.toFloat() / denom.toFloat()).coerceIn(0f, 0.99f)
+                onStatus(PackStatus.Downloading(prog, read, denom))
+            }
+            if (!tmpFile.renameTo(destination)) {
+                tmpFile.copyTo(destination, overwrite = true)
+                tmpFile.delete()
+            }
+            onStatus(PackStatus.Verifying("Verifying $label..."))
+            if (!isOnnxFileValid(destination, expectedBytes)) {
+                destination.delete()
+                throw IllegalStateException("Verification failed for $label.")
+            }
+            onStatus(PackStatus.Installed(destination.length(), verified = true))
+        }.onFailure { e ->
+            tmpFile.delete()
+            if (e is CancellationException) {
+                onStatus(PackStatus.NotInstalled)
+            } else {
+                onStatus(PackStatus.Error(e.message ?: "Download failed"))
+            }
+        }
+    }
+
+    private fun inspectOnnxFileStatus(file: File, expectedBytes: Long): PackStatus {
+        if (!file.exists()) return PackStatus.NotInstalled
+        return PackStatus.Installed(sizeBytes = file.length(), verified = isOnnxFileValid(file, expectedBytes))
+    }
+
+    private fun isOnnxFileValid(file: File, expectedBytes: Long): Boolean {
+        if (!file.exists()) return false
+        val len = file.length()
+        val tolerance = (expectedBytes * 0.15).toLong().coerceAtLeast(100_000L)
+        if (len < 100_000L || kotlin.math.abs(len - expectedBytes) > tolerance) return false
+        return runCatching {
+            FileInputStream(file).use { fis ->
+                val header = ByteArray(16)
+                val read = fis.read(header)
+                read >= 8 && header.any { it.toInt() != 0 }
+            }
+        }.getOrDefault(false)
+    }
+
     private fun updateSherpaStatus(code: String, status: PackStatus) {
         _packStatuses.value = _packStatuses.value + (code to status)
     }
 
     private fun updateVoskStatus(id: String, status: PackStatus) {
         _voskStatuses.value = _voskStatuses.value + (id to status)
+    }
+
+    private fun updateSpeakerStatus(id: String, status: PackStatus) {
+        _speakerStatuses.value = _speakerStatuses.value + (id to status)
     }
 }

@@ -295,6 +295,83 @@ class NovaAccessibilityService : AccessibilityService() {
         return AccessibilityActionResult(ok, if (ok) "Opened Recents" else "Recents action failed")
     }
 
+    /**
+     * Finds a Switch/Checkable control near any of the given label hints inside an Android
+     * Settings panel/page and toggles it only if its current checked state differs from desiredState.
+     */
+    fun toggleSwitchByHints(labelHints: List<String>, desiredState: Boolean): AccessibilityActionResult {
+        val root = rootInActiveWindow ?: return AccessibilityActionResult(false, "Settings screen not active.")
+        val lowerHints = labelHints.map { it.lowercase() }
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var visited = 0
+
+        while (stack.isNotEmpty() && visited < 400) {
+            val node = stack.removeFirst()
+            visited++
+
+            val text = buildString {
+                node.text?.let { append(it).append(' ') }
+                node.contentDescription?.let { append(it).append(' ') }
+            }.lowercase()
+
+            val matchesHint = text.isNotBlank() && lowerHints.any { hint -> text.contains(hint) }
+            if (matchesHint) {
+                // Check node itself, siblings in parent row, or parent container for a checkable switch
+                val checkable = findCheckableInRow(node)
+                if (checkable != null) {
+                    val isOn = checkable.isChecked
+                    if (isOn == desiredState) {
+                        return AccessibilityActionResult(true, "Already ${if (desiredState) "ON" else "OFF"}")
+                    }
+                    val bounds = Rect()
+                    checkable.getBoundsInScreen(bounds)
+                    val clicked = clickNodeOrCoordinates(
+                        AccessibilityNodeFinder.findClickableAncestorOrSelf(checkable),
+                        bounds
+                    )
+                    return AccessibilityActionResult(
+                        clicked,
+                        if (clicked) "Toggled switch ${if (desiredState) "ON" else "OFF"}" else "Could not tap switch"
+                    )
+                }
+            }
+
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { stack.add(it) }
+            }
+        }
+        return AccessibilityActionResult(false, "Switch not found on settings screen.")
+    }
+
+    private fun findCheckableInRow(labelNode: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (labelNode.isCheckable) return labelNode
+        var container: AccessibilityNodeInfo? = labelNode.parent
+        var depth = 0
+        while (container != null && depth < 3) {
+            val found = findDescendantCheckable(container)
+            if (found != null) return found
+            container = container.parent
+            depth++
+        }
+        return null
+    }
+
+    private fun findDescendantCheckable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var seen = 0
+        while (q.isNotEmpty() && seen < 40) {
+            val n = q.removeFirst()
+            seen++
+            if (n.isCheckable && n.isVisibleToUser) return n
+            for (i in 0 until n.childCount) {
+                n.getChild(i)?.let { q.add(it) }
+            }
+        }
+        return null
+    }
+
     private fun clickNodeOrCoordinates(node: AccessibilityNodeInfo, bounds: Rect): Boolean {
         if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             return true

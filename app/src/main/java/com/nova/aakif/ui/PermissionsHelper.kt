@@ -24,7 +24,9 @@ enum class NovaPermissionId {
     ACCESSIBILITY,
     OVERLAY,
     BATTERY_OPTIMIZATION,
-    DEFAULT_ASSISTANT
+    DEFAULT_ASSISTANT,
+    WRITE_SETTINGS,
+    DND_ACCESS
 }
 
 data class PermissionItemState(
@@ -112,11 +114,30 @@ object PermissionsHelper {
             PermissionItemState(
                 id = NovaPermissionId.DEFAULT_ASSISTANT,
                 title = "Default Digital Assistant",
-                reason = "Lets you launch Nova by long-pressing the Power/Home gesture.",
+                reason = "Lets you launch Nova by long-pressing Power/Home and helps restore listening after reboot.",
                 granted = isDefaultAssistant(context),
+                isRuntimePermission = false
+            ),
+            PermissionItemState(
+                id = NovaPermissionId.WRITE_SETTINGS,
+                title = "Modify System Settings",
+                reason = "Required to adjust screen brightness, screen timeout, and auto-rotate by voice.",
+                granted = Settings.System.canWrite(context),
+                isRuntimePermission = false
+            ),
+            PermissionItemState(
+                id = NovaPermissionId.DND_ACCESS,
+                title = "Do Not Disturb Access",
+                reason = "Required to switch between ringer, silent mode, and Do Not Disturb by voice.",
+                granted = hasDndAccess(context),
                 isRuntimePermission = false
             )
         )
+    }
+
+    private fun hasDndAccess(context: Context): Boolean {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java) ?: return false
+        return nm.isNotificationPolicyAccessGranted
     }
 
     private fun hasRuntime(context: Context, permission: String): Boolean =
@@ -170,6 +191,11 @@ object PermissionsHelper {
                 Uri.parse("package:${context.packageName}")
             )
             NovaPermissionId.DEFAULT_ASSISTANT -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+            NovaPermissionId.WRITE_SETTINGS -> Intent(
+                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            )
+            NovaPermissionId.DND_ACCESS -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
             NovaPermissionId.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                     putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)

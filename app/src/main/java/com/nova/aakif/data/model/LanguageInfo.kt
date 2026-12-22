@@ -49,6 +49,37 @@ enum class VoskVariant(
     )
 }
 
+enum class SpeakerModelVariant(
+    val id: String,
+    val displayName: String,
+    val fileName: String,
+    val url: String,
+    val expectedBytes: Long
+) {
+    WESPEAKER_RESNET34(
+        id = "spk-wespeaker-resnet34",
+        displayName = "WeSpeaker ResNet34 (Compact, Recommended)",
+        fileName = "wespeaker_en_voxceleb_resnet34.onnx",
+        url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx",
+        expectedBytes = 26_534_404L
+    ),
+    NEMO_TITANET_SMALL(
+        id = "spk-nemo-titanet-small",
+        displayName = "NVIDIA NeMo TitaNet-Small",
+        fileName = "nemo_en_titanet_small.onnx",
+        url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx",
+        expectedBytes = 40_257_283L
+    )
+}
+
+object SileroVadModelInfo {
+    const val ID = "silero-vad"
+    const val DISPLAY_NAME = "Silero VAD (Voice Activity Detection)"
+    const val FILE_NAME = "silero_vad.onnx"
+    const val URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+    const val EXPECTED_BYTES = 643_854L
+}
+
 sealed interface PackStatus {
     data object NotInstalled : PackStatus
     data class Downloading(val progress: Float, val bytesRead: Long, val totalBytes: Long) : PackStatus

@@ -2,15 +2,15 @@ package com.nova.aakif
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.fragment.app.FragmentActivity
 import com.nova.aakif.ui.NovaApp
 import com.nova.aakif.ui.NovaViewModel
 import com.nova.aakif.voice.NovaVoiceService
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: NovaViewModel by viewModels()
 

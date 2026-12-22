@@ -17,13 +17,35 @@ import kotlinx.coroutines.withContext
 import java.util.ArrayList
 import kotlin.math.sqrt
 
-class SherpaIndicAsrEngine(private val packRepository: LanguagePackRepository) {
+data class CapturedSpeechResult(
+    val text: String,
+    val audioSamples: FloatArray = FloatArray(0),
+    val sampleRate: Int = 16000
+)
 
+class SherpaIndicAsrEngine(
+    private val packRepository: LanguagePackRepository,
+    private val vadEngine: SileroVadEngine
+) {
     @Volatile
     private var loadedLanguageCode: String? = null
 
     @Volatile
     private var recognizer: OfflineRecognizer? = null
+
+    fun currentLoadedLanguage(): String? = loadedLanguageCode
+
+    @Synchronized
+    fun preload(languageCode: String): Boolean {
+        return getOrCreateRecognizer(languageCode) != null
+    }
+
+    @Synchronized
+    fun unloadIfNot(activeLanguageCode: String) {
+        if (loadedLanguageCode != null && loadedLanguageCode != activeLanguageCode) {
+            release()
+        }
+    }
 
     @Synchronized
     private fun getOrCreateRecognizer(languageCode: String): OfflineRecognizer? {
@@ -60,14 +82,19 @@ class SherpaIndicAsrEngine(private val packRepository: LanguagePackRepository) {
     @SuppressLint("MissingPermission")
     suspend fun captureAndTranscribe(
         languageCode: String,
-        maxDurationMs: Long = 7500L,
-        silenceTimeoutMs: Long = 1350L,
+        vadSensitivity: Float = 0.50f,
+        pauseTimeoutMs: Long = 1500L,
+        maxDurationMs: Long = 10000L,
+        onPartial: (String) -> Unit = {},
         onStatus: (String) -> Unit = {}
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<CapturedSpeechResult> = withContext(Dispatchers.IO) {
         val rec = getOrCreateRecognizer(languageCode)
             ?: return@withContext Result.failure(
                 IllegalStateException("Offline model for '$languageCode' is not installed or failed verification.")
             )
+
+        vadEngine.prepare(vadSensitivity, pauseTimeoutMs)
+        vadEngine.reset()
 
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
@@ -88,11 +115,14 @@ class SherpaIndicAsrEngine(private val packRepository: LanguagePackRepository) {
             return@withContext Result.failure(IllegalStateException("Microphone unavailable"))
         }
 
-        val collected = ArrayList<Float>(sampleRate * 5)
-        val readBuf = ShortArray(1600) // 100ms chunks
+        val collected = ArrayList<Float>(sampleRate * 6)
+        val preRoll = ArrayDeque<Float>(sampleRate / 2)
+        val readBuf = ShortArray(1536) // ~96ms (multiple of 512 for Silero VAD)
         val startMs = System.currentTimeMillis()
         var lastSpeechMs = startMs
+        var lastPartialDecodeMs = startMs
         var heardSpeech = false
+        var ambientNoiseRms = 0.008f
 
         try {
             recorder.startRecording()
@@ -103,24 +133,51 @@ class SherpaIndicAsrEngine(private val packRepository: LanguagePackRepository) {
                 val read = recorder.read(readBuf, 0, readBuf.size)
                 if (read <= 0) continue
 
+                val chunk = FloatArray(read)
                 var sumSq = 0.0
                 for (i in 0 until read) {
                     val sample = readBuf[i] / 32768.0f
-                    collected.add(sample)
-                    sumSq += (readBuf[i].toDouble() * readBuf[i].toDouble())
+                    chunk[i] = sample
+                    sumSq += sample.toDouble() * sample.toDouble()
                 }
-                val rms = sqrt(sumSq / read.coerceAtLeast(1))
-                if (rms > 420.0) {
-                    if (!heardSpeech) onStatus("Speech detected...")
-                    heardSpeech = true
-                    lastSpeechMs = now
-                }
-                if (heardSpeech && (now - lastSpeechMs > silenceTimeoutMs)) {
-                    break
-                }
-                // If user never started speaking within 4.5s, stop early
-                if (!heardSpeech && (now - startMs > 4500L)) {
-                    break
+                val chunkRms = sqrt(sumSq / read.coerceAtLeast(1)).toFloat()
+
+                val isSpeech = vadEngine.isSpeechChunk(chunk, vadSensitivity, ambientNoiseRms)
+                if (!heardSpeech) {
+                    // Maintain 0.4s pre-roll so the first syllable isn't clipped
+                    for (s in chunk) {
+                        if (preRoll.size >= (sampleRate * 4) / 10) preRoll.removeFirst()
+                        preRoll.addLast(s)
+                    }
+                    // Slowly adapt ambient noise floor during silence
+                    if (!isSpeech) {
+                        ambientNoiseRms = (ambientNoiseRms * 0.85f) + (chunkRms * 0.15f)
+                    } else {
+                        heardSpeech = true
+                        lastSpeechMs = now
+                        collected.addAll(preRoll)
+                        preRoll.clear()
+                        collected.addAll(chunk.toList())
+                        onStatus("Listening...")
+                    }
+                    if (!heardSpeech && (now - startMs > 5000L)) {
+                        break
+                    }
+                } else {
+                    collected.addAll(chunk.toList())
+                    if (isSpeech) {
+                        lastSpeechMs = now
+                    }
+                    // Stream live preview text every ~950ms while user is speaking
+                    if (now - lastPartialDecodeMs >= 950L && collected.size >= sampleRate / 2) {
+                        lastPartialDecodeMs = now
+                        val preview = decodeFloatArray(rec, collected.toFloatArray(), sampleRate)
+                        if (preview.isNotBlank()) onPartial(preview)
+                    }
+                    // Honor user pause-time slider (default 1.5s) so pauses/"umm" don't cut speech off
+                    if (now - lastSpeechMs > pauseTimeoutMs) {
+                        break
+                    }
                 }
             }
         } finally {
@@ -129,21 +186,25 @@ class SherpaIndicAsrEngine(private val packRepository: LanguagePackRepository) {
         }
 
         if (!heardSpeech || collected.size < sampleRate / 4) {
-            return@withContext Result.success("")
+            return@withContext Result.success(CapturedSpeechResult(""))
         }
 
-        onStatus("Transcribing offline...")
+        onStatus("Processing speech...")
+        val floatArray = collected.toFloatArray()
         return@withContext runCatching {
-            val floatArray = FloatArray(collected.size)
-            for (i in collected.indices) floatArray[i] = collected[i]
-            val stream = rec.createStream()
-            try {
-                stream.acceptWaveform(floatArray, sampleRate = sampleRate)
-                rec.decode(stream)
-                rec.getResult(stream).text.trim()
-            } finally {
-                stream.release()
-            }
+            val text = decodeFloatArray(rec, floatArray, sampleRate)
+            CapturedSpeechResult(text = text, audioSamples = floatArray, sampleRate = sampleRate)
+        }
+    }
+
+    private fun decodeFloatArray(rec: OfflineRecognizer, samples: FloatArray, sampleRate: Int): String {
+        val stream = rec.createStream()
+        return try {
+            stream.acceptWaveform(samples, sampleRate = sampleRate)
+            rec.decode(stream)
+            rec.getResult(stream).text.trim()
+        } finally {
+            stream.release()
         }
     }
 

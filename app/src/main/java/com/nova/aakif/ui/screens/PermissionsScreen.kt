@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -206,4 +208,6 @@ private fun permissionIcon(id: NovaPermissionId): ImageVector = when (id) {
     NovaPermissionId.OVERLAY -> Icons.Filled.Layers
     NovaPermissionId.BATTERY_OPTIMIZATION -> Icons.Filled.BatteryChargingFull
     NovaPermissionId.DEFAULT_ASSISTANT -> Icons.Filled.RecordVoiceOver
+    NovaPermissionId.WRITE_SETTINGS -> Icons.Filled.Tune
+    NovaPermissionId.DND_ACCESS -> Icons.Filled.DoNotDisturbOn
 }

@@ -5,8 +5,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.nova.aakif.data.model.SpeakerModelVariant
 import com.nova.aakif.data.model.VoskVariant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -28,7 +31,15 @@ data class NovaSettings(
     val lastAppPackage: String = "",
     val lastAppName: String = "",
     val lastContactName: String = "",
-    val lastContactPhone: String = ""
+    val lastContactPhone: String = "",
+    // My Voice Only (Speaker Verification)
+    val voiceLockEnabled: Boolean = false,
+    val voiceLockStrictness: Float = 0.65f,
+    val speakerModelVariant: SpeakerModelVariant = SpeakerModelVariant.WESPEAKER_RESNET34,
+    val voiceProfileNeedsReenroll: Boolean = false,
+    // Speech & Speed (VAD)
+    val vadSensitivity: Float = 0.50f,
+    val pauseTimeoutMs: Long = 1500L
 )
 
 class NovaPreferences(private val context: Context) {
@@ -45,6 +56,12 @@ class NovaPreferences(private val context: Context) {
         val LAST_APP_NAME = stringPreferencesKey("last_app_name")
         val LAST_CONTACT_NAME = stringPreferencesKey("last_contact_name")
         val LAST_CONTACT_PHONE = stringPreferencesKey("last_contact_phone")
+        val VOICE_LOCK_ENABLED = booleanPreferencesKey("voice_lock_enabled")
+        val VOICE_LOCK_STRICTNESS = floatPreferencesKey("voice_lock_strictness")
+        val SPEAKER_MODEL_VARIANT = stringPreferencesKey("speaker_model_variant")
+        val VOICE_PROFILE_NEEDS_REENROLL = booleanPreferencesKey("voice_profile_needs_reenroll")
+        val VAD_SENSITIVITY = floatPreferencesKey("vad_sensitivity")
+        val PAUSE_TIMEOUT_MS = longPreferencesKey("pause_timeout_ms")
     }
 
     val settingsFlow: Flow<NovaSettings> = context.novaDataStore.data.map { prefs ->
@@ -52,6 +69,9 @@ class NovaPreferences(private val context: Context) {
         val theme = runCatching { ThemeMode.valueOf(themeStr) }.getOrDefault(ThemeMode.SYSTEM)
         val voskStr = prefs[Keys.VOSK_VARIANT] ?: VoskVariant.EN_IN.id
         val vosk = VoskVariant.entries.firstOrNull { it.id == voskStr } ?: VoskVariant.EN_IN
+        val spkStr = prefs[Keys.SPEAKER_MODEL_VARIANT] ?: SpeakerModelVariant.WESPEAKER_RESNET34.id
+        val spk = SpeakerModelVariant.entries.firstOrNull { it.id == spkStr }
+            ?: SpeakerModelVariant.WESPEAKER_RESNET34
         NovaSettings(
             activeSpeechLanguage = prefs[Keys.ACTIVE_SPEECH_LANG] ?: "en",
             uiLanguage = prefs[Keys.UI_LANG] ?: "en",
@@ -64,7 +84,13 @@ class NovaPreferences(private val context: Context) {
             lastAppPackage = prefs[Keys.LAST_APP_PKG] ?: "",
             lastAppName = prefs[Keys.LAST_APP_NAME] ?: "",
             lastContactName = prefs[Keys.LAST_CONTACT_NAME] ?: "",
-            lastContactPhone = prefs[Keys.LAST_CONTACT_PHONE] ?: ""
+            lastContactPhone = prefs[Keys.LAST_CONTACT_PHONE] ?: "",
+            voiceLockEnabled = prefs[Keys.VOICE_LOCK_ENABLED] ?: false,
+            voiceLockStrictness = (prefs[Keys.VOICE_LOCK_STRICTNESS] ?: 0.65f).coerceIn(0.35f, 0.90f),
+            speakerModelVariant = spk,
+            voiceProfileNeedsReenroll = prefs[Keys.VOICE_PROFILE_NEEDS_REENROLL] ?: false,
+            vadSensitivity = (prefs[Keys.VAD_SENSITIVITY] ?: 0.50f).coerceIn(0.15f, 0.90f),
+            pauseTimeoutMs = (prefs[Keys.PAUSE_TIMEOUT_MS] ?: 1500L).coerceIn(800L, 3500L)
         )
     }
 
@@ -80,7 +106,13 @@ class NovaPreferences(private val context: Context) {
 
     suspend fun setWakeWord(phrase: String) {
         val cleaned = phrase.trim().ifEmpty { "Hey Nova" }
-        context.novaDataStore.edit { it[Keys.WAKE_WORD] = cleaned }
+        context.novaDataStore.edit { prefs ->
+            val old = prefs[Keys.WAKE_WORD] ?: "Hey Nova"
+            prefs[Keys.WAKE_WORD] = cleaned
+            if (!old.equals(cleaned, ignoreCase = true)) {
+                prefs[Keys.VOICE_PROFILE_NEEDS_REENROLL] = true
+            }
+        }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -115,5 +147,29 @@ class NovaPreferences(private val context: Context) {
             it[Keys.LAST_CONTACT_NAME] = name
             it[Keys.LAST_CONTACT_PHONE] = phone
         }
+    }
+
+    suspend fun setVoiceLockEnabled(enabled: Boolean) {
+        context.novaDataStore.edit { it[Keys.VOICE_LOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setVoiceLockStrictness(strictness: Float) {
+        context.novaDataStore.edit { it[Keys.VOICE_LOCK_STRICTNESS] = strictness.coerceIn(0.35f, 0.90f) }
+    }
+
+    suspend fun setSpeakerModelVariant(variant: SpeakerModelVariant) {
+        context.novaDataStore.edit { it[Keys.SPEAKER_MODEL_VARIANT] = variant.id }
+    }
+
+    suspend fun setVoiceProfileNeedsReenroll(needs: Boolean) {
+        context.novaDataStore.edit { it[Keys.VOICE_PROFILE_NEEDS_REENROLL] = needs }
+    }
+
+    suspend fun setVadSensitivity(sensitivity: Float) {
+        context.novaDataStore.edit { it[Keys.VAD_SENSITIVITY] = sensitivity.coerceIn(0.15f, 0.90f) }
+    }
+
+    suspend fun setPauseTimeoutMs(timeoutMs: Long) {
+        context.novaDataStore.edit { it[Keys.PAUSE_TIMEOUT_MS] = timeoutMs.coerceIn(800L, 3500L) }
     }
 }

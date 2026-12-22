@@ -99,6 +99,7 @@ fun HomeScreen(
     history: List<CommandHistoryEntity>,
     ttsStatus: TtsStatus,
     isAccessibilityConnected: Boolean,
+    voiceLockBadge: String = "",
     onMicTap: () -> Unit,
     onToggleService: () -> Unit,
     onSelectSpeechLanguage: (String) -> Unit,
@@ -108,6 +109,7 @@ fun HomeScreen(
     onPickDisambiguation: (Int) -> Unit,
     onOpenLanguages: () -> Unit,
     onOpenSetup: () -> Unit,
+    onOpenVoiceLock: () -> Unit = {},
     onInstallTtsVoice: () -> Unit,
     onDismissTtsMissing: () -> Unit,
     onDeleteHistoryItem: (Long) -> Unit,
@@ -202,8 +204,10 @@ fun HomeScreen(
                 strings = strings,
                 settings = settings,
                 voiceState = voiceState,
+                voiceLockBadge = voiceLockBadge,
                 onMicTap = onMicTap,
-                onToggleService = onToggleService
+                onToggleService = onToggleService,
+                onOpenVoiceLock = onOpenVoiceLock
             )
         }
 
@@ -454,8 +458,10 @@ private fun MicHeroCard(
     strings: UiStrings,
     settings: NovaSettings,
     voiceState: VoiceUiRuntimeState,
+    voiceLockBadge: String,
     onMicTap: () -> Unit,
-    onToggleService: () -> Unit
+    onToggleService: () -> Unit,
+    onOpenVoiceLock: () -> Unit
 ) {
     val isCapturing = voiceState.engineState == VoiceEngineState.CAPTURING_COMMAND ||
         voiceState.engineState == VoiceEngineState.PROCESSING
@@ -562,6 +568,32 @@ private fun MicHeroCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+
+            if (voiceLockBadge.isNotBlank() || voiceState.lastVoiceBadge.isNotBlank()) {
+                val badgeText = voiceState.lastVoiceBadge.ifBlank { voiceLockBadge }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (badgeText.contains("Unsure") || badgeText.contains("Re-enroll")) {
+                        NovaWarning.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onOpenVoiceLock() }
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (badgeText.contains("Unsure") || badgeText.contains("Re-enroll")) {
+                            NovaWarning
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
             }
 

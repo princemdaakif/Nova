@@ -58,15 +58,24 @@ import com.nova.aakif.R
 import com.nova.aakif.data.local.NovaSettings
 import com.nova.aakif.data.local.ThemeMode
 import com.nova.aakif.data.model.LanguageCatalog
+import com.nova.aakif.data.model.PackStatus
 import com.nova.aakif.ui.i18n.UiStrings
 import com.nova.aakif.ui.theme.NovaSuccess
 import com.nova.aakif.ui.theme.NovaWarning
+import com.nova.aakif.voice.VoiceProfileSummary
 import com.nova.aakif.voice.WakeWordVocabResult
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.Slider
 
 @Composable
 fun SettingsScreen(
     strings: UiStrings,
     settings: NovaSettings,
+    voiceProfileSummary: VoiceProfileSummary,
+    vadStatus: PackStatus,
+    loadedRamSummary: String,
     wakeVocabResult: WakeWordVocabResult,
     onWakePhraseDraftChanged: (String) -> Unit,
     onSaveWakePhrase: (String) -> Unit,
@@ -74,6 +83,11 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onToggleSpeakResponses: (Boolean) -> Unit,
     onToggleStartOnBoot: (Boolean) -> Unit,
+    onVadSensitivityChanged: (Float) -> Unit,
+    onPauseTimeoutChanged: (Long) -> Unit,
+    onDownloadVad: () -> Unit,
+    onUnloadUnusedModels: () -> Unit,
+    onOpenVoiceLock: () -> Unit,
     onOpenCommandJsonEditor: (String) -> Unit,
     onOpenSetupChecklist: () -> Unit,
     modifier: Modifier = Modifier
@@ -162,6 +176,139 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("save_wake_word_button")
                     ) {
                         Text(strings.saveWakeWord)
+                    }
+                    if (voiceProfileSummary.enrolled) {
+                        Text(
+                            text = "Changing the trigger word requires re-enrolling My Voice Only.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // My Voice Only (Speaker Verification) Entry Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Fingerprint, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("My Voice Only (Speaker Verification)", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = when {
+                            settings.voiceProfileNeedsReenroll && voiceProfileSummary.enrolled ->
+                                "Trigger word changed — re-enrollment required."
+                            settings.voiceLockEnabled && voiceProfileSummary.enrolled ->
+                                "Active • Encrypted on device • Strictness ${(settings.voiceLockStrictness * 100).toInt()}%"
+                            voiceProfileSummary.enrolled ->
+                                "Profile enrolled (Voice Lock currently paused)."
+                            else -> "Enroll your voice so Nova ignores other speakers."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (settings.voiceProfileNeedsReenroll && voiceProfileSummary.enrolled) {
+                            NovaWarning
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    Button(
+                        onClick = onOpenVoiceLock,
+                        modifier = Modifier.testTag("open_voice_lock_button")
+                    ) {
+                        Text(if (voiceProfileSummary.enrolled) "Manage Voice Lock" else "Enroll My Voice")
+                    }
+                }
+            }
+        }
+
+        // Speech & Speed (VAD Sensitivity, Pause Time, RAM Unload)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Speech & Speed (VAD)", style = MaterialTheme.typography.titleMedium)
+                    }
+
+                    Column {
+                        Text(
+                            text = "Voice Sensitivity: ${(settings.vadSensitivity * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = "Lower for noisy rooms; higher for quiet rooms or soft speech.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = settings.vadSensitivity,
+                            onValueChange = onVadSensitivityChanged,
+                            valueRange = 0.15f..0.90f,
+                            modifier = Modifier.testTag("slider_vad_sensitivity")
+                        )
+                    }
+
+                    Column {
+                        val pauseSec = settings.pauseTimeoutMs / 1000f
+                        Text(
+                            text = "Pause Wait Time: ${String.format(java.util.Locale.US, "%.1f", pauseSec)}s",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = "Waits before ending capture so pauses or \"umm, ahh\" don't cut you off.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = settings.pauseTimeoutMs.toFloat(),
+                            onValueChange = { onPauseTimeoutChanged(it.toLong()) },
+                            valueRange = 800f..3500f,
+                            modifier = Modifier.testTag("slider_pause_timeout")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (vadStatus !is PackStatus.Installed) {
+                            OutlinedButton(onClick = onDownloadVad) {
+                                Text("Get Silero VAD")
+                            }
+                        } else {
+                            Text("Silero VAD Ready", color = NovaSuccess, style = MaterialTheme.typography.labelLarge)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = onUnloadUnusedModels,
+                            modifier = Modifier.testTag("unload_models_button")
+                        ) {
+                            Icon(Icons.Filled.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Free RAM")
+                        }
+                    }
+                    if (loadedRamSummary.isNotBlank()) {
+                        Text(
+                            text = loadedRamSummary,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.outline
+                        )
                     }
                 }
             }

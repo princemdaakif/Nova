@@ -24,7 +24,8 @@ class AndroidSpeechRecognizerBridge(private val context: Context) {
     }
 
     suspend fun recognizeEnglishOnce(
-        timeoutMs: Long = 8000L,
+        timeoutMs: Long = 10000L,
+        pauseTimeoutMs: Long = 1500L,
         onPartial: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.Main) {
         if (!isOnDeviceAvailable()) {
@@ -84,6 +85,8 @@ class AndroidSpeechRecognizerBridge(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, pauseTimeoutMs)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, pauseTimeoutMs)
                 }
 
                 cont.invokeOnCancellation {

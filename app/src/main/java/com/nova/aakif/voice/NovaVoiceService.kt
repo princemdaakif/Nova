@@ -115,12 +115,16 @@ class NovaVoiceService : Service() {
                 )
                 app.voskEngine.listenForWakeWord(
                     wakePhrase = settings.wakeWord,
-                    variant = settings.voskVariant
-                ) {
-                    playWakeChime()
-                    app.voiceCoordinator.captureAndHandleCommand(fromWakeWord = true)
+                    variant = settings.voskVariant,
+                    vadSensitivity = settings.vadSensitivity
+                ) { wakeAudio ->
+                    val allowed = app.voiceCoordinator.verifyWakeWordSpeaker(wakeAudio)
+                    if (allowed) {
+                        playWakeChime()
+                        app.voiceCoordinator.captureAndHandleCommand(fromWakeWord = true)
+                    }
                 }
-                delay(1000L)
+                delay(400L)
             }
         }
     }

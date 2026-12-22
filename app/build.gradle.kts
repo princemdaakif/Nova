@@ -127,10 +127,11 @@ dependencies {
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
 
-  // Offline speech engines: Sherpa-ONNX (IndicConformer) & Vosk (English wake word / fallback)
+  // Offline speech engines: Sherpa-ONNX (IndicConformer, Speaker, VAD) & Vosk (English wake word / fallback)
   implementation(files("libs/sherpa-onnx-2.0.4.aar"))
   implementation(libs.vosk.android)
   implementation("net.java.dev.jna:jna:5.18.1@aar")
+  implementation(libs.androidx.biometric)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

@@ -3,12 +3,41 @@ package com.nova.aakif.voice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.UserManager
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
 import com.nova.aakif.MainActivity
+import com.nova.aakif.NovaApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
-class NovaVoiceInteractionService : VoiceInteractionService()
+/**
+ * When Nova is set as the device's default digital assistant, Android invokes onReady()
+ * early after unlock, allowing Nova to restore listening cleanly when allowed.
+ */
+class NovaVoiceInteractionService : VoiceInteractionService() {
+    override fun onReady() {
+        super.onReady()
+        val um = getSystemService(UserManager::class.java)
+        if (um != null && !um.isUserUnlocked) return
+
+        val app = application as? NovaApplication ?: return
+        CoroutineScope(Dispatchers.IO).launch {
+            val startOnBoot = app.preferences.current().startOnBoot
+            if (!startOnBoot) return@launch
+            if (app.voiceCoordinator.state.value.isServiceRunning) return@launch
+            val started = runCatching {
+                NovaVoiceService.start(this@NovaVoiceInteractionService)
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                NovaBootReceiver.showHighPriorityTapToStartNotification(this@NovaVoiceInteractionService)
+            }
+        }
+    }
+}
 
 class NovaVoiceInteractionSessionService : VoiceInteractionSessionService() {
     override fun onNewSession(args: Bundle?): VoiceInteractionSession {
