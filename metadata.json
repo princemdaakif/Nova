@@ -1,0 +1,6 @@
+{
+  "name": "Nova",
+  "description": "Offline multilingual voice assistant and accessibility companion supporting English and 22 Indian languages. App by: Mohammed Aakif.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

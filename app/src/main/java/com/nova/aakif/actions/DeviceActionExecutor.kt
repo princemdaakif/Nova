@@ -1,0 +1,577 @@
+package com.nova.aakif.actions
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.provider.AlarmClock
+import android.provider.ContactsContract
+import android.telephony.SmsManager
+import android.view.KeyEvent
+import androidx.core.content.ContextCompat
+import com.nova.aakif.accessibility.NovaAccessibilityService
+import com.nova.aakif.accessibility.NumberedNode
+import com.nova.aakif.data.local.NovaPreferences
+import com.nova.aakif.voice.MediaAction
+import com.nova.aakif.voice.NovaIntent
+import com.nova.aakif.voice.TransliterationMatcher
+import com.nova.aakif.voice.VolumeDirection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+data class LaunchableApp(
+    val label: String,
+    val packageName: String
+)
+
+data class ContactEntry(
+    val name: String,
+    val phoneNumber: String
+)
+
+sealed interface PendingConfirmation {
+    val summary: String
+
+    data class Call(val contact: ContactEntry) : PendingConfirmation {
+        override val summary: String = "Call ${contact.name} (${contact.phoneNumber})?"
+    }
+
+    data class SendSms(val contact: ContactEntry, val message: String) : PendingConfirmation {
+        override val summary: String = "Send SMS to ${contact.name}: \"${message.ifBlank { "(compose)" }}\"?"
+    }
+
+    data class SendWhatsApp(val contact: ContactEntry, val message: String) : PendingConfirmation {
+        override val summary: String = "Send WhatsApp to ${contact.name}: \"${message.ifBlank { "(open chat)" }}\"?"
+    }
+
+    data class RiskyTap(val label: String, val targetNumber: Int? = null, val targetQuery: String? = null) :
+        PendingConfirmation {
+        override val summary: String = "Confirm action on \"$label\"?"
+    }
+}
+
+sealed interface DisambiguationRequest {
+    val prompt: String
+    val optionLabels: List<String>
+
+    data class Apps(val apps: List<LaunchableApp>) : DisambiguationRequest {
+        override val prompt: String = "Which app did you mean?"
+        override val optionLabels: List<String> = apps.map { it.label }
+    }
+
+    data class Contacts(
+        val contacts: List<ContactEntry>,
+        val intentKind: ContactActionKind,
+        val message: String = ""
+    ) : DisambiguationRequest {
+        override val prompt: String = "Which contact did you mean?"
+        override val optionLabels: List<String> = contacts.map { "${it.name} (${it.phoneNumber})" }
+    }
+
+    data class ScreenItems(val items: List<NumberedNode>) : DisambiguationRequest {
+        override val prompt: String = "Which screen item did you mean?"
+        override val optionLabels: List<String> = items.map { it.label }
+    }
+}
+
+enum class ContactActionKind { CALL, WHATSAPP, SMS, OPEN }
+
+data class ExecutionOutcome(
+    val succeeded: Boolean,
+    val responseText: String,
+    val pendingConfirmation: PendingConfirmation? = null,
+    val disambiguation: DisambiguationRequest? = null
+)
+
+class DeviceActionExecutor(
+    private val context: Context,
+    private val preferences: NovaPreferences
+) {
+
+    suspend fun execute(
+        intent: NovaIntent,
+        pendingConfirmation: PendingConfirmation?,
+        disambiguation: DisambiguationRequest?
+    ): ExecutionOutcome {
+        return when (intent) {
+            NovaIntent.ConfirmYes -> {
+                if (pendingConfirmation == null) {
+                    ExecutionOutcome(false, "Nothing is waiting for confirmation.")
+                } else {
+                    executeConfirmed(pendingConfirmation)
+                }
+            }
+
+            NovaIntent.ConfirmNo -> {
+                if (pendingConfirmation != null || disambiguation != null) {
+                    ExecutionOutcome(true, "Cancelled.")
+                } else {
+                    ExecutionOutcome(false, "Cancelled.")
+                }
+            }
+
+            is NovaIntent.PickCandidate -> {
+                if (disambiguation == null) {
+                    ExecutionOutcome(false, "No selection is open.")
+                } else {
+                    handleSelection(intent.index, disambiguation)
+                }
+            }
+
+            is NovaIntent.OpenApp -> openAppByQuery(intent.query)
+            NovaIntent.ReopenLastApp -> reopenLastApp()
+            NovaIntent.OpenLastContact -> openLastContact()
+            is NovaIntent.CallContact -> prepareContactAction(intent.contactQuery, ContactActionKind.CALL)
+            is NovaIntent.SendWhatsApp -> prepareContactAction(intent.contactQuery, ContactActionKind.WHATSAPP, intent.message)
+            is NovaIntent.SendSms -> prepareContactAction(intent.contactQuery, ContactActionKind.SMS, intent.message)
+            is NovaIntent.SetAlarm -> setAlarm(intent.timeText)
+            is NovaIntent.ToggleTorch -> toggleTorch(intent.enable)
+            is NovaIntent.AdjustVolume -> adjustVolume(intent.direction)
+            is NovaIntent.MediaControl -> controlMedia(intent.action)
+
+            // Accessibility actions
+            NovaIntent.ShowNumbers -> withAccessibility { it.showNumbers() }
+            NovaIntent.HideNumbers -> withAccessibility { it.hideNumbers() }
+            NovaIntent.ScrollDown -> withAccessibility { it.scroll(down = true) }
+            NovaIntent.ScrollUp -> withAccessibility { it.scroll(down = false) }
+            NovaIntent.SwipeLeft -> withAccessibility { it.swipeHorizontal(left = true) }
+            NovaIntent.SwipeRight -> withAccessibility { it.swipeHorizontal(left = false) }
+            NovaIntent.Back -> withAccessibility { it.goBack() }
+            NovaIntent.Home -> withAccessibility { it.goHome() }
+            NovaIntent.Recents -> withAccessibility { it.openRecents() }
+            is NovaIntent.TapNumber -> handleTapNumber(intent.number)
+            is NovaIntent.LongPressNumber -> withAccessibility { it.longPressNumber(intent.number) }
+            is NovaIntent.TapTarget -> handleTapTarget(intent.query)
+            is NovaIntent.LongPressTarget -> withAccessibility { it.longPressByText(intent.query) }
+            is NovaIntent.TypeText -> withAccessibility { it.typeText(intent.text, intent.targetNumber) }
+            is NovaIntent.SearchInApp -> {
+                val acc = NovaAccessibilityService.instance
+                    ?: return ExecutionOutcome(false, "Enable Nova Accessibility Service in Permissions to search inside apps.")
+                val res = acc.searchInApp(intent.query)
+                ExecutionOutcome(res.success, res.message)
+            }
+
+            is NovaIntent.Unknown -> {
+                if (intent.text.isBlank()) {
+                    ExecutionOutcome(false, "Didn't catch anything. Please try again.")
+                } else {
+                    ExecutionOutcome(false, "Unsure how to handle \"${intent.text}\". Try saying \"Show numbers\" or \"Open <app>\".")
+                }
+            }
+        }
+    }
+
+    private suspend fun executeConfirmed(confirmation: PendingConfirmation): ExecutionOutcome {
+        return when (confirmation) {
+            is PendingConfirmation.Call -> performCall(confirmation.contact)
+            is PendingConfirmation.SendSms -> performSms(confirmation.contact, confirmation.message)
+            is PendingConfirmation.SendWhatsApp -> performWhatsApp(confirmation.contact, confirmation.message)
+            is PendingConfirmation.RiskyTap -> {
+                val acc = NovaAccessibilityService.instance
+                    ?: return ExecutionOutcome(false, "Accessibility service is not connected.")
+                val res = if (confirmation.targetNumber != null) {
+                    acc.tapNumber(confirmation.targetNumber, bypassRiskCheck = true)
+                } else {
+                    acc.tapByText(confirmation.targetQuery.orEmpty(), bypassRiskCheck = true)
+                }
+                ExecutionOutcome(res.success, res.message)
+            }
+        }
+    }
+
+    private suspend fun handleSelection(index: Int, disambiguation: DisambiguationRequest): ExecutionOutcome {
+        return when (disambiguation) {
+            is DisambiguationRequest.Apps -> {
+                val app = disambiguation.apps.getOrNull(index - 1)
+                    ?: return ExecutionOutcome(false, "Invalid choice.")
+                launchApp(app)
+            }
+            is DisambiguationRequest.Contacts -> {
+                val contact = disambiguation.contacts.getOrNull(index - 1)
+                    ?: return ExecutionOutcome(false, "Invalid choice.")
+                preferences.rememberLastContact(contact.name, contact.phoneNumber)
+                when (disambiguation.intentKind) {
+                    ContactActionKind.CALL -> ExecutionOutcome(true, "Confirm calling ${contact.name}?", PendingConfirmation.Call(contact))
+                    ContactActionKind.WHATSAPP -> ExecutionOutcome(true, "Confirm WhatsApp to ${contact.name}?", PendingConfirmation.SendWhatsApp(contact, disambiguation.message))
+                    ContactActionKind.SMS -> ExecutionOutcome(true, "Confirm SMS to ${contact.name}?", PendingConfirmation.SendSms(contact, disambiguation.message))
+                    ContactActionKind.OPEN -> openContactCard(contact)
+                }
+            }
+            is DisambiguationRequest.ScreenItems -> {
+                val item = disambiguation.items.getOrNull(index - 1)
+                    ?: return ExecutionOutcome(false, "Invalid choice.")
+                val acc = NovaAccessibilityService.instance
+                    ?: return ExecutionOutcome(false, "Accessibility service disconnected.")
+                val res = acc.tapByText(item.label)
+                ExecutionOutcome(res.success, res.message)
+            }
+        }
+    }
+
+    private suspend fun openAppByQuery(query: String): ExecutionOutcome = withContext(Dispatchers.IO) {
+        val apps = loadLaunchableApps()
+        val matches = TransliterationMatcher.findBestMatches(query, apps, { it.label }, threshold = 0.56)
+        if (matches.isEmpty()) {
+            return@withContext ExecutionOutcome(false, "Could not find an app matching \"$query\".")
+        }
+        val top = matches.first()
+        if (matches.size >= 2 && top.second < 0.85 && (top.second - matches[1].second) < 0.08) {
+            val topThree = matches.take(3).map { it.first }
+            return@withContext ExecutionOutcome(
+                succeeded = false,
+                responseText = "Multiple apps match \"$query\": ${topThree.mapIndexed { i, a -> "${i + 1}. ${a.label}" }.joinToString(", ")}",
+                disambiguation = DisambiguationRequest.Apps(topThree)
+            )
+        }
+        launchApp(top.first)
+    }
+
+    private suspend fun launchApp(app: LaunchableApp): ExecutionOutcome {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(app.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } ?: return ExecutionOutcome(false, "Cannot launch ${app.label}.")
+
+        return runCatching {
+            context.startActivity(launchIntent)
+            preferences.rememberLastApp(app.packageName, app.label)
+            ExecutionOutcome(true, "Opened ${app.label}")
+        }.getOrElse {
+            ExecutionOutcome(false, "Failed to open ${app.label}: ${it.message}")
+        }
+    }
+
+    private suspend fun reopenLastApp(): ExecutionOutcome {
+        val prefs = preferences.current()
+        if (prefs.lastAppPackage.isBlank()) {
+            return ExecutionOutcome(false, "No previous app remembered yet.")
+        }
+        return launchApp(LaunchableApp(prefs.lastAppName.ifBlank { prefs.lastAppPackage }, prefs.lastAppPackage))
+    }
+
+    private suspend fun openLastContact(): ExecutionOutcome {
+        val prefs = preferences.current()
+        if (prefs.lastContactName.isBlank() || prefs.lastContactPhone.isBlank()) {
+            return ExecutionOutcome(false, "No recent contact remembered yet.")
+        }
+        return openContactCard(ContactEntry(prefs.lastContactName, prefs.lastContactPhone))
+    }
+
+    private fun openContactCard(contact: ContactEntry): ExecutionOutcome {
+        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(contact.phoneNumber)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(dialIntent)
+            ExecutionOutcome(true, "Opened ${contact.name}")
+        }.getOrElse {
+            ExecutionOutcome(false, "Could not open contact ${contact.name}.")
+        }
+    }
+
+    private suspend fun prepareContactAction(
+        query: String,
+        kind: ContactActionKind,
+        message: String = ""
+    ): ExecutionOutcome {
+        if (query.isBlank()) {
+            return ExecutionOutcome(false, "Please specify a contact name.")
+        }
+        // Handle "that contact" / "last contact" pronouns
+        val lower = query.lowercase().trim()
+        if (lower in setOf("that contact", "last contact", "him", "her", "them", "उसे", "उसको")) {
+            val prefs = preferences.current()
+            if (prefs.lastContactName.isNotBlank() && prefs.lastContactPhone.isNotBlank()) {
+                val c = ContactEntry(prefs.lastContactName, prefs.lastContactPhone)
+                return buildConfirmationForContact(c, kind, message)
+            }
+        }
+
+        val hasContactsPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasContactsPerm) {
+            // If query looks like raw digits, allow confirming direct number
+            val digits = query.filter { it.isDigit() || it == '+' }
+            if (digits.length >= 6) {
+                return buildConfirmationForContact(ContactEntry(digits, digits), kind, message)
+            }
+            return ExecutionOutcome(false, "Contacts permission is required to find \"$query\". Grant it in Setup.")
+        }
+
+        val contacts = queryContacts()
+        val matches = TransliterationMatcher.findBestMatches(query, contacts, { it.name }, threshold = 0.56)
+            .distinctBy { it.first.phoneNumber.takeLast(10) }
+
+        if (matches.isEmpty()) {
+            return ExecutionOutcome(false, "No contact matching \"$query\" found.")
+        }
+
+        val top = matches.first()
+        if (matches.size >= 2 && top.second < 0.88 && (top.second - matches[1].second) < 0.08) {
+            val topThree = matches.take(3).map { it.first }
+            return ExecutionOutcome(
+                succeeded = false,
+                responseText = "Multiple contacts match \"$query\": ${topThree.mapIndexed { i, c -> "${i + 1}. ${c.name}" }.joinToString(", ")}",
+                disambiguation = DisambiguationRequest.Contacts(topThree, kind, message)
+            )
+        }
+
+        val chosen = top.first
+        preferences.rememberLastContact(chosen.name, chosen.phoneNumber)
+        return buildConfirmationForContact(chosen, kind, message)
+    }
+
+    private fun buildConfirmationForContact(
+        contact: ContactEntry,
+        kind: ContactActionKind,
+        message: String
+    ): ExecutionOutcome {
+        val pending = when (kind) {
+            ContactActionKind.CALL -> PendingConfirmation.Call(contact)
+            ContactActionKind.SMS -> PendingConfirmation.SendSms(contact, message)
+            ContactActionKind.WHATSAPP -> PendingConfirmation.SendWhatsApp(contact, message)
+            ContactActionKind.OPEN -> return openContactCard(contact)
+        }
+        return ExecutionOutcome(
+            succeeded = true,
+            responseText = "${pending.summary} Say \"Yes\" to confirm or \"No\" to cancel.",
+            pendingConfirmation = pending
+        )
+    }
+
+    private fun performCall(contact: ContactEntry): ExecutionOutcome {
+        val hasCallPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
+            PackageManager.PERMISSION_GRANTED
+        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, Uri.parse("tel:${Uri.encode(contact.phoneNumber)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            ExecutionOutcome(true, if (hasCallPerm) "Calling ${contact.name}" else "Opened dialer for ${contact.name}")
+        }.getOrElse {
+            ExecutionOutcome(false, "Could not start call: ${it.message}")
+        }
+    }
+
+    private fun performSms(contact: ContactEntry, message: String): ExecutionOutcome {
+        val hasSmsPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasSmsPerm && message.isNotBlank()) {
+            return runCatching {
+                val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    context.getSystemService(SmsManager::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    SmsManager.getDefault()
+                }
+                val parts = smsManager.divideMessage(message)
+                smsManager.sendMultipartTextMessage(contact.phoneNumber, null, parts, null, null)
+                ExecutionOutcome(true, "Sent SMS to ${contact.name}")
+            }.getOrElse {
+                openSmsComposer(contact, message)
+            }
+        }
+        return openSmsComposer(contact, message)
+    }
+
+    private fun openSmsComposer(contact: ContactEntry, message: String): ExecutionOutcome {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(contact.phoneNumber)}")).apply {
+            if (message.isNotBlank()) putExtra("sms_body", message)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            ExecutionOutcome(true, "Opened SMS to ${contact.name}")
+        }.getOrElse {
+            ExecutionOutcome(false, "No SMS app available.")
+        }
+    }
+
+    private fun performWhatsApp(contact: ContactEntry, message: String): ExecutionOutcome {
+        val normalizedPhone = contact.phoneNumber.filter { it.isDigit() }
+        val encodedMsg = Uri.encode(message)
+        val uri = if (normalizedPhone.isNotBlank()) {
+            "https://wa.me/$normalizedPhone" + if (message.isNotBlank()) "?text=$encodedMsg" else ""
+        } else {
+            "https://wa.me/?text=$encodedMsg"
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            ExecutionOutcome(true, "Opened WhatsApp for ${contact.name}")
+        }.getOrElse {
+            ExecutionOutcome(false, "WhatsApp could not be opened.")
+        }
+    }
+
+    private fun setAlarm(timeText: String): ExecutionOutcome {
+        val numbers = Regex("\\d+").findAll(timeText).mapNotNull { it.value.toIntOrNull() }.toList()
+        var hour = numbers.getOrNull(0)
+        var minute = numbers.getOrNull(1) ?: 0
+        val lower = timeText.lowercase()
+        if (hour != null) {
+            if ((lower.contains("pm") || lower.contains("evening") || lower.contains("night")) && hour in 1..11) {
+                hour += 12
+            } else if ((lower.contains("am") || lower.contains("morning")) && hour == 12) {
+                hour = 0
+            }
+            hour = hour.coerceIn(0, 23)
+            minute = minute.coerceIn(0, 59)
+        }
+        val intent = if (hour != null) {
+            Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                putExtra(AlarmClock.EXTRA_HOUR, hour)
+                putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return runCatching {
+            context.startActivity(intent)
+            ExecutionOutcome(true, if (hour != null) String.format("Alarm screen opened for %02d:%02d", hour, minute) else "Opened Alarms")
+        }.getOrElse {
+            ExecutionOutcome(false, "No Clock/Alarm app available.")
+        }
+    }
+
+    private fun toggleTorch(enable: Boolean): ExecutionOutcome {
+        return runCatching {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return ExecutionOutcome(false, "No camera flash available on this device.")
+            cm.setTorchMode(cameraId, enable)
+            ExecutionOutcome(true, if (enable) "Torch turned on" else "Torch turned off")
+        }.getOrElse {
+            ExecutionOutcome(false, "Could not control torch: ${it.message}")
+        }
+    }
+
+    private fun adjustVolume(direction: VolumeDirection): ExecutionOutcome {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        return runCatching {
+            when (direction) {
+                VolumeDirection.UP -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                VolumeDirection.DOWN -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                VolumeDirection.MUTE -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+            }
+            val msg = when (direction) {
+                VolumeDirection.UP -> "Volume increased"
+                VolumeDirection.DOWN -> "Volume decreased"
+                VolumeDirection.MUTE -> "Volume muted"
+            }
+            ExecutionOutcome(true, msg)
+        }.getOrElse {
+            ExecutionOutcome(false, "Could not adjust volume.")
+        }
+    }
+
+    private fun controlMedia(action: MediaAction): ExecutionOutcome {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val keyCode = when (action) {
+            MediaAction.PLAY -> KeyEvent.KEYCODE_MEDIA_PLAY
+            MediaAction.PAUSE -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            MediaAction.NEXT -> KeyEvent.KEYCODE_MEDIA_NEXT
+            MediaAction.PREVIOUS -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+        }
+        return runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            ExecutionOutcome(true, "Media: ${action.name.lowercase()}")
+        }.getOrElse {
+            ExecutionOutcome(false, "Could not control media playback.")
+        }
+    }
+
+    private fun handleTapNumber(number: Int): ExecutionOutcome {
+        val acc = NovaAccessibilityService.instance
+            ?: return ExecutionOutcome(false, "Enable Nova Accessibility Service in Setup first.")
+        val res = acc.tapNumber(number)
+        if (res.requiresRiskConfirmationForLabel != null) {
+            return ExecutionOutcome(
+                succeeded = true,
+                responseText = "${res.message} Say \"Yes\" or \"No\".",
+                pendingConfirmation = PendingConfirmation.RiskyTap(res.requiresRiskConfirmationForLabel, targetNumber = number)
+            )
+        }
+        return ExecutionOutcome(res.success, res.message)
+    }
+
+    private fun handleTapTarget(query: String): ExecutionOutcome {
+        val acc = NovaAccessibilityService.instance
+            ?: return ExecutionOutcome(false, "Enable Nova Accessibility Service in Setup first.")
+        val res = acc.tapByText(query)
+        if (res.requiresRiskConfirmationForLabel != null) {
+            return ExecutionOutcome(
+                succeeded = true,
+                responseText = "${res.message} Say \"Yes\" or \"No\".",
+                pendingConfirmation = PendingConfirmation.RiskyTap(res.requiresRiskConfirmationForLabel, targetQuery = query)
+            )
+        }
+        if (res.candidates.isNotEmpty()) {
+            return ExecutionOutcome(
+                succeeded = false,
+                responseText = res.message,
+                disambiguation = DisambiguationRequest.ScreenItems(res.candidates)
+            )
+        }
+        return ExecutionOutcome(res.success, res.message)
+    }
+
+    private inline fun withAccessibility(block: (NovaAccessibilityService) -> com.nova.aakif.accessibility.AccessibilityActionResult): ExecutionOutcome {
+        val acc = NovaAccessibilityService.instance
+            ?: return ExecutionOutcome(false, "Enable Nova Accessibility Service in Setup to interact with apps.")
+        val res = block(acc)
+        return ExecutionOutcome(res.success, res.message)
+    }
+
+    private fun loadLaunchableApps(): List<LaunchableApp> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val pm = context.packageManager
+        val resolved = pm.queryIntentActivities(intent, 0)
+        return resolved.mapNotNull { info ->
+            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+            val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+            if (label.isEmpty()) null else LaunchableApp(label, pkg)
+        }.distinctBy { it.packageName }
+    }
+
+    private fun queryContacts(): List<ContactEntry> {
+        val results = mutableListOf<ContactEntry>()
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext() && results.size < 1500) {
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim().orEmpty() else ""
+                    val num = if (numIdx >= 0) cursor.getString(numIdx)?.trim().orEmpty() else ""
+                    if (name.isNotEmpty() && num.isNotEmpty()) {
+                        results.add(ContactEntry(name, num))
+                    }
+                }
+            }
+        }
+        return results
+    }
+}

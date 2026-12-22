@@ -1,0 +1,661 @@
+package com.nova.aakif.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.nova.aakif.R
+import com.nova.aakif.data.local.CommandHistoryEntity
+import com.nova.aakif.data.local.NovaSettings
+import com.nova.aakif.data.model.LanguageCatalog
+import com.nova.aakif.data.model.PackStatus
+import com.nova.aakif.ui.i18n.UiStrings
+import com.nova.aakif.ui.theme.NovaSuccess
+import com.nova.aakif.ui.theme.NovaWarning
+import com.nova.aakif.voice.TtsStatus
+import com.nova.aakif.voice.VoiceEngineState
+import com.nova.aakif.voice.VoiceUiRuntimeState
+import java.text.DateFormat
+import java.util.Date
+
+@Composable
+fun HomeScreen(
+    strings: UiStrings,
+    settings: NovaSettings,
+    voiceState: VoiceUiRuntimeState,
+    packStatuses: Map<String, PackStatus>,
+    history: List<CommandHistoryEntity>,
+    ttsStatus: TtsStatus,
+    isAccessibilityConnected: Boolean,
+    onMicTap: () -> Unit,
+    onToggleService: () -> Unit,
+    onSelectSpeechLanguage: (String) -> Unit,
+    onRunTypedCommand: (String) -> Unit,
+    onConfirmPending: () -> Unit,
+    onCancelPending: () -> Unit,
+    onPickDisambiguation: (Int) -> Unit,
+    onOpenLanguages: () -> Unit,
+    onOpenSetup: () -> Unit,
+    onInstallTtsVoice: () -> Unit,
+    onDismissTtsMissing: () -> Unit,
+    onDeleteHistoryItem: (Long) -> Unit,
+    onClearHistory: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var typedQuery by remember { mutableStateOf("") }
+    val activeLang = LanguageCatalog.byCode(settings.activeSpeechLanguage)
+
+    val installedLangs = remember(packStatuses) {
+        LanguageCatalog.allLanguages.filter { lang ->
+            lang.code == "en" || (packStatuses[lang.code] as? PackStatus.Installed)?.verified == true
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .widthIn(max = 680.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Header + Author credit + Status badge
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_nova_icon),
+                        contentDescription = strings.appName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                    )
+                    Column {
+                        Text(
+                            text = strings.appName,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = strings.authorCredit,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("home_author_credit")
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isAccessibilityConnected) {
+                        NovaSuccess.copy(alpha = 0.14f)
+                    } else {
+                        NovaWarning.copy(alpha = 0.16f)
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onOpenSetup() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Shield,
+                            contentDescription = "Accessibility Status",
+                            tint = if (isAccessibilityConnected) NovaSuccess else NovaWarning,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isAccessibilityConnected) "Screen Ready" else "Setup Needed",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isAccessibilityConnected) NovaSuccess else NovaWarning
+                        )
+                    }
+                }
+            }
+        }
+
+        // Mic Hero Card
+        item {
+            MicHeroCard(
+                strings = strings,
+                settings = settings,
+                voiceState = voiceState,
+                onMicTap = onMicTap,
+                onToggleService = onToggleService
+            )
+        }
+
+        // Active Speech Language selector strip
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${strings.speechLanguageLabel}: ${activeLang.nativeName} (${activeLang.englishName})",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    TextButton(onClick = onOpenLanguages, modifier = Modifier.testTag("home_manage_packs_btn")) {
+                        Text("+ Packs")
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(installedLangs, key = { it.code }) { lang ->
+                        FilterChip(
+                            selected = settings.activeSpeechLanguage == lang.code,
+                            onClick = { onSelectSpeechLanguage(lang.code) },
+                            label = { Text("${lang.nativeName} (${lang.code})") },
+                            modifier = Modifier.testTag("speech_chip_${lang.code}")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Pending confirmation card (Call, SMS, WhatsApp, Delete/Pay/Buy)
+        voiceState.pendingConfirmation?.let { pending ->
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = "Confirmation required",
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = pending.summary,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = onConfirmPending,
+                                modifier = Modifier.testTag("confirm_yes_button")
+                            ) {
+                                Text(strings.confirmYes)
+                            }
+                            OutlinedButton(
+                                onClick = onCancelPending,
+                                modifier = Modifier.testTag("confirm_no_button")
+                            ) {
+                                Text(strings.confirmNo)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Disambiguation card ("Which app / contact did you mean?")
+        voiceState.disambiguation?.let { disambig ->
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = disambig.prompt,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        disambig.optionLabels.forEachIndexed { idx, label ->
+                            FilledTonalButton(
+                                onClick = { onPickDisambiguation(idx + 1) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("disambig_option_${idx + 1}")
+                            ) {
+                                Text("${idx + 1}. $label")
+                            }
+                        }
+                        TextButton(onClick = onCancelPending) {
+                            Text(strings.confirmNo)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Missing Offline TTS Voice banner
+        if (ttsStatus.missingVoiceForLanguage != null) {
+            item {
+                AnimatedVisibility(visible = true) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VolumeOff,
+                                contentDescription = strings.missingTtsTitle,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${strings.missingTtsTitle} (${ttsStatus.missingVoiceForLanguage.orEmpty()})",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                Text(
+                                    text = ttsStatus.lastSpokenText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = onInstallTtsVoice,
+                                modifier = Modifier.testTag("install_tts_voice_button")
+                            ) {
+                                Text(strings.installVoice)
+                            }
+                            IconButton(onClick = onDismissTtsMissing) {
+                                Icon(Icons.Filled.Close, contentDescription = "Dismiss")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Typed offline command bar (great for quick command entry or accessibility testing)
+        item {
+            OutlinedTextField(
+                value = typedQuery,
+                onValueChange = { typedQuery = it },
+                placeholder = { Text(strings.typeCommandHint) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        if (typedQuery.isNotBlank()) {
+                            onRunTypedCommand(typedQuery)
+                            typedQuery = ""
+                        }
+                    }
+                ),
+                trailingIcon = {
+                    IconButton(
+                        onClick = {
+                            if (typedQuery.isNotBlank()) {
+                                onRunTypedCommand(typedQuery)
+                                typedQuery = ""
+                            }
+                        },
+                        modifier = Modifier.testTag("run_typed_command_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = strings.runCommand)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("typed_command_input")
+            )
+        }
+
+        // History header
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.historyTitle,
+                    style = MaterialTheme.typography.titleLarge
+                )
+                if (history.isNotEmpty()) {
+                    TextButton(
+                        onClick = onClearHistory,
+                        modifier = Modifier.testTag("clear_history_button")
+                    ) {
+                        Text(strings.clearHistory)
+                    }
+                }
+            }
+        }
+
+        if (history.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = strings.noHistoryYet,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            items(history, key = { it.id }) { item ->
+                HistoryRowCard(item = item, onDelete = { onDeleteHistoryItem(item.id) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun MicHeroCard(
+    strings: UiStrings,
+    settings: NovaSettings,
+    voiceState: VoiceUiRuntimeState,
+    onMicTap: () -> Unit,
+    onToggleService: () -> Unit
+) {
+    val isCapturing = voiceState.engineState == VoiceEngineState.CAPTURING_COMMAND ||
+        voiceState.engineState == VoiceEngineState.PROCESSING
+
+    val pulseTransition = rememberInfiniteTransition(label = "micPulse")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = if (isCapturing) 1.12f else 1.03f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isCapturing) 650 else 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseScale"
+    )
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(136.dp)
+            ) {
+                if (isCapturing || voiceState.isServiceRunning) {
+                    Box(
+                        modifier = Modifier
+                            .size(124.dp)
+                            .scale(pulseScale)
+                            .clip(CircleShape)
+                            .background(
+                                MaterialTheme.colorScheme.primary.copy(
+                                    alpha = if (isCapturing) 0.22f else 0.10f
+                                )
+                            )
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(96.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.secondary
+                                )
+                            )
+                        )
+                        .clickable { onMicTap() }
+                        .testTag("home_mic_button")
+                ) {
+                    Icon(
+                        imageVector = if (isCapturing) Icons.Filled.GraphicEq else Icons.Filled.Mic,
+                        contentDescription = strings.tapToSpeak,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(42.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = if (isCapturing) strings.listening else voiceState.statusDetail,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            if (voiceState.partialTranscript.isNotBlank()) {
+                Text(
+                    text = "\"${voiceState.partialTranscript}\"",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            } else if (voiceState.lastCleanedTranscript.isNotBlank() || voiceState.lastResponse.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (voiceState.lastCleanedTranscript.isNotBlank()) {
+                        Text(
+                            text = "You: \"${voiceState.lastCleanedTranscript}\"",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                    if (voiceState.lastResponse.isNotBlank()) {
+                        Text(
+                            text = "Nova: ${voiceState.lastResponse}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Foreground Wake Word Service control
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
+                    onClick = onToggleService,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (voiceState.isServiceRunning) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        }
+                    ),
+                    modifier = Modifier.testTag("toggle_wake_service_button")
+                ) {
+                    Icon(
+                        imageVector = if (voiceState.isServiceRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (voiceState.isServiceRunning) {
+                            "${strings.stopWakeService} (\"${settings.wakeWord}\")"
+                        } else {
+                            "${strings.startWakeService} (\"${settings.wakeWord}\")"
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryRowCard(
+    item: CommandHistoryEntity,
+    onDelete: () -> Unit
+) {
+    val timeText = remember(item.timestampMs) {
+        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.timestampMs))
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (item.succeeded) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
+                contentDescription = if (item.succeeded) "Succeeded" else "Failed",
+                tint = if (item.succeeded) NovaSuccess else NovaWarning,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = item.cleanedUtterance.ifBlank { item.rawUtterance },
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.actionSummary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${item.languageCode.uppercase()} • ${item.engineUsed} • $timeText",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("delete_history_${item.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = "Delete history entry",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}

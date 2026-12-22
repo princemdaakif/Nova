@@ -1,0 +1,335 @@
+package com.nova.aakif.accessibility
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class AccessibilityActionResult(
+    val success: Boolean,
+    val message: String,
+    val candidates: List<NumberedNode> = emptyList(),
+    val requiresRiskConfirmationForLabel: String? = null
+)
+
+class NovaAccessibilityService : AccessibilityService() {
+
+    private var overlayManager: NovaOverlayManager? = null
+    private var currentNumberedNodes: List<NumberedNode> = emptyList()
+    private var currentPackageName: String = ""
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        overlayManager = NovaOverlayManager(this, isAccessibilityOverlay = true)
+        _isConnected.value = true
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString().orEmpty()
+        if (pkg.isNotEmpty()) {
+            currentPackageName = pkg
+        }
+        // Immediately hide numbers overlay if user enters a sensitive screen
+        if (currentNumberedNodes.isNotEmpty() &&
+            SensitiveScreenGuard.evaluate(rootInActiveWindow, currentPackageName).isSensitive
+        ) {
+            hideNumbers()
+        }
+    }
+
+    override fun onInterrupt() {
+        hideNumbers()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        overlayManager?.destroy()
+        overlayManager = null
+        if (instance === this) {
+            instance = null
+        }
+        _isConnected.value = false
+    }
+
+    fun showToastBanner(msg: String) {
+        overlayManager?.showTransientBanner(msg)
+    }
+
+    fun areNumbersVisible(): Boolean = currentNumberedNodes.isNotEmpty()
+
+    private fun checkSafety(): ScreenSafetyResult {
+        val root = rootInActiveWindow
+        val pkg = root?.packageName?.toString() ?: currentPackageName
+        return SensitiveScreenGuard.evaluate(root, pkg)
+    }
+
+    fun showNumbers(): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) {
+            hideNumbers()
+            return AccessibilityActionResult(false, safety.reason)
+        }
+        val nodes = AccessibilityNodeFinder.collectInteractiveNodes(rootInActiveWindow)
+        if (nodes.isEmpty()) {
+            return AccessibilityActionResult(false, "No clickable items found on this screen.")
+        }
+        currentNumberedNodes = nodes
+        overlayManager?.showNumberBadges(nodes)
+        return AccessibilityActionResult(true, "Showing ${nodes.size} numbered items. Say \"tap <number>\".")
+    }
+
+    fun hideNumbers(): AccessibilityActionResult {
+        currentNumberedNodes = emptyList()
+        overlayManager?.clearNumberBadges()
+        return AccessibilityActionResult(true, "Numbers hidden.")
+    }
+
+    fun tapNumber(number: Int, bypassRiskCheck: Boolean = false): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) {
+            hideNumbers()
+            return AccessibilityActionResult(false, safety.reason)
+        }
+        if (currentNumberedNodes.isEmpty()) {
+            val refreshed = AccessibilityNodeFinder.collectInteractiveNodes(rootInActiveWindow)
+            currentNumberedNodes = refreshed
+        }
+        val target = currentNumberedNodes.firstOrNull { it.number == number }
+            ?: return AccessibilityActionResult(false, "Number $number is not on screen.")
+
+        if (!bypassRiskCheck && SensitiveScreenGuard.isActionRisky(target.label)) {
+            return AccessibilityActionResult(
+                success = false,
+                message = "Confirm tapping \"${target.label}\"?",
+                requiresRiskConfirmationForLabel = target.label
+            )
+        }
+
+        val ok = clickNodeOrCoordinates(target.node, target.bounds)
+        hideNumbers()
+        val labelDesc = target.label.ifBlank { "item $number" }
+        return if (ok) {
+            AccessibilityActionResult(true, "Tapped $labelDesc")
+        } else {
+            AccessibilityActionResult(false, "Could not tap $labelDesc")
+        }
+    }
+
+    fun longPressNumber(number: Int): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) {
+            hideNumbers()
+            return AccessibilityActionResult(false, safety.reason)
+        }
+        val target = currentNumberedNodes.firstOrNull { it.number == number }
+            ?: return AccessibilityActionResult(false, "Number $number is not on screen.")
+        val ok = longPressNodeOrCoordinates(target.node, target.bounds)
+        hideNumbers()
+        return AccessibilityActionResult(ok, if (ok) "Long-pressed ${target.label.ifBlank { "item $number" }}" else "Long press failed")
+    }
+
+    fun tapByText(query: String, bypassRiskCheck: Boolean = false): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) {
+            return AccessibilityActionResult(false, safety.reason)
+        }
+        val matches = AccessibilityNodeFinder.findNodeByQuery(rootInActiveWindow, query)
+        if (matches.isEmpty()) {
+            return AccessibilityActionResult(false, "No item matching \"$query\" found on screen.")
+        }
+        val top = matches.first()
+        // If ambiguous (close second match with distinct label)
+        if (matches.size >= 2 && top.second - matches[1].second < 0.08 &&
+            !top.first.label.equals(matches[1].first.label, ignoreCase = true)
+        ) {
+            val topOptions = matches.take(3).mapIndexed { idx, pair ->
+                pair.first.copy(number = idx + 1)
+            }
+            return AccessibilityActionResult(
+                success = false,
+                message = "Multiple items match \"$query\". Say 1, 2, or 3.",
+                candidates = topOptions
+            )
+        }
+
+        val item = top.first
+        if (!bypassRiskCheck && SensitiveScreenGuard.isActionRisky(item.label)) {
+            return AccessibilityActionResult(
+                success = false,
+                message = "Confirm tapping \"${item.label}\"?",
+                requiresRiskConfirmationForLabel = item.label
+            )
+        }
+        val clickable = AccessibilityNodeFinder.findClickableAncestorOrSelf(item.node)
+        val ok = clickNodeOrCoordinates(clickable, item.bounds)
+        return AccessibilityActionResult(ok, if (ok) "Tapped \"${item.label}\"" else "Could not tap \"${item.label}\"")
+    }
+
+    fun longPressByText(query: String): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) return AccessibilityActionResult(false, safety.reason)
+        val matches = AccessibilityNodeFinder.findNodeByQuery(rootInActiveWindow, query)
+        val item = matches.firstOrNull()?.first
+            ?: return AccessibilityActionResult(false, "No item matching \"$query\" found.")
+        val clickable = AccessibilityNodeFinder.findClickableAncestorOrSelf(item.node)
+        val ok = longPressNodeOrCoordinates(clickable, item.bounds)
+        return AccessibilityActionResult(ok, if (ok) "Long-pressed \"${item.label}\"" else "Long press failed")
+    }
+
+    fun typeText(text: String, targetNumber: Int? = null): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) return AccessibilityActionResult(false, safety.reason)
+
+        val root = rootInActiveWindow ?: return AccessibilityActionResult(false, "No active window.")
+        val targetNode: AccessibilityNodeInfo? = if (targetNumber != null) {
+            currentNumberedNodes.firstOrNull { it.number == targetNumber }?.node
+        } else {
+            AccessibilityNodeFinder.findEditableNode(root)
+        }
+
+        if (targetNode == null) {
+            return AccessibilityActionResult(false, "No text input field found on screen.")
+        }
+        if (targetNode.isPassword) {
+            return AccessibilityActionResult(false, "Password input fields are protected.")
+        }
+
+        targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val ok = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        hideNumbers()
+        return AccessibilityActionResult(ok, if (ok) "Typed \"$text\"" else "Could not type into field")
+    }
+
+    suspend fun searchInApp(query: String): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) return AccessibilityActionResult(false, safety.reason)
+        val root = rootInActiveWindow ?: return AccessibilityActionResult(false, "No active screen.")
+
+        var field = AccessibilityNodeFinder.findSearchTriggerOrField(root)
+            ?: return AccessibilityActionResult(false, "No search bar or button found here.")
+
+        if (!field.isEditable) {
+            val rect = Rect()
+            field.getBoundsInScreen(rect)
+            clickNodeOrCoordinates(field, rect)
+            delay(450L)
+            field = AccessibilityNodeFinder.findEditableNode(rootInActiveWindow)
+                ?: return AccessibilityActionResult(false, "Opened search, but couldn't find input field.")
+        }
+
+        if (field.isPassword) {
+            return AccessibilityActionResult(false, "Protected input field.")
+        }
+
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+        }
+        val typed = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!typed) {
+            return AccessibilityActionResult(false, "Could not enter search query.")
+        }
+        delay(200L)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+        return AccessibilityActionResult(true, "Searched for \"$query\"")
+    }
+
+    fun scroll(down: Boolean): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) return AccessibilityActionResult(false, safety.reason)
+        val scrollable = AccessibilityNodeFinder.findScrollableNode(rootInActiveWindow)
+        if (scrollable != null) {
+            val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            if (scrollable.performAction(action)) {
+                return AccessibilityActionResult(true, if (down) "Scrolled down" else "Scrolled up")
+            }
+        }
+        // Fallback gesture scroll
+        val metrics = resources.displayMetrics
+        val cx = metrics.widthPixels / 2f
+        val startY = if (down) metrics.heightPixels * 0.72f else metrics.heightPixels * 0.30f
+        val endY = if (down) metrics.heightPixels * 0.28f else metrics.heightPixels * 0.75f
+        val dispatched = dispatchSwipeGesture(cx, startY, cx, endY, 320L)
+        return AccessibilityActionResult(dispatched, if (down) "Scrolled down" else "Scrolled up")
+    }
+
+    fun swipeHorizontal(left: Boolean): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) return AccessibilityActionResult(false, safety.reason)
+        val metrics = resources.displayMetrics
+        val cy = metrics.heightPixels * 0.5f
+        val startX = if (left) metrics.widthPixels * 0.82f else metrics.widthPixels * 0.18f
+        val endX = if (left) metrics.widthPixels * 0.18f else metrics.widthPixels * 0.82f
+        val ok = dispatchSwipeGesture(startX, cy, endX, cy, 280L)
+        return AccessibilityActionResult(ok, if (left) "Swiped left" else "Swiped right")
+    }
+
+    fun goBack(): AccessibilityActionResult {
+        hideNumbers()
+        val ok = performGlobalAction(GLOBAL_ACTION_BACK)
+        return AccessibilityActionResult(ok, if (ok) "Navigated back" else "Back action failed")
+    }
+
+    fun goHome(): AccessibilityActionResult {
+        hideNumbers()
+        val ok = performGlobalAction(GLOBAL_ACTION_HOME)
+        return AccessibilityActionResult(ok, if (ok) "Went Home" else "Home action failed")
+    }
+
+    fun openRecents(): AccessibilityActionResult {
+        hideNumbers()
+        val ok = performGlobalAction(GLOBAL_ACTION_RECENTS)
+        return AccessibilityActionResult(ok, if (ok) "Opened Recents" else "Recents action failed")
+    }
+
+    private fun clickNodeOrCoordinates(node: AccessibilityNodeInfo, bounds: Rect): Boolean {
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        return dispatchTapGesture(bounds.exactCenterX(), bounds.exactCenterY(), 60L)
+    }
+
+    private fun longPressNodeOrCoordinates(node: AccessibilityNodeInfo, bounds: Rect): Boolean {
+        if (node.isLongClickable && node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+            return true
+        }
+        return dispatchTapGesture(bounds.exactCenterX(), bounds.exactCenterY(), 650L)
+    }
+
+    private fun dispatchTapGesture(x: Float, y: Float, durationMs: Long): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun dispatchSwipeGesture(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    companion object {
+        @Volatile
+        var instance: NovaAccessibilityService? = null
+            private set
+
+        private val _isConnected = MutableStateFlow(false)
+        val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+    }
+}

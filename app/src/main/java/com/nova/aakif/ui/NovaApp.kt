@@ -1,0 +1,263 @@
+package com.nova.aakif.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.nova.aakif.data.model.LanguageCatalog
+import com.nova.aakif.ui.i18n.UiStringCatalog
+import com.nova.aakif.ui.screens.CommandJsonEditorScreen
+import com.nova.aakif.ui.screens.HomeScreen
+import com.nova.aakif.ui.screens.LanguagesScreen
+import com.nova.aakif.ui.screens.PermissionsScreen
+import com.nova.aakif.ui.screens.SettingsScreen
+import com.nova.aakif.ui.theme.NovaTheme
+
+object NovaRoutes {
+    const val HOME = "home"
+    const val LANGUAGES = "languages"
+    const val SETUP = "setup"
+    const val SETTINGS = "settings"
+    const val JSON_EDITOR = "json_editor"
+}
+
+private data class NavTab(
+    val route: String,
+    val label: String,
+    val icon: ImageVector,
+    val tag: String
+)
+
+@Composable
+fun NovaApp(viewModel: NovaViewModel) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+    val packStatuses by viewModel.packStatuses.collectAsStateWithLifecycle()
+    val voskStatuses by viewModel.voskStatuses.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val ttsStatus by viewModel.ttsStatus.collectAsStateWithLifecycle()
+    val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
+    val permissions by viewModel.permissions.collectAsStateWithLifecycle()
+    val freeStorageBytes by viewModel.freeStorageBytes.collectAsStateWithLifecycle()
+    val wakeVocabResult by viewModel.wakeVocabResult.collectAsStateWithLifecycle()
+    val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+
+    val uiLangInfo = LanguageCatalog.byCode(settings.uiLanguage)
+    val layoutDirection = if (uiLangInfo.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val strings = remember(settings.uiLanguage) { UiStringCatalog.forLanguage(settings.uiLanguage) }
+
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: NovaRoutes.HOME
+    var jsonEditorLanguage by remember { mutableStateOf(settings.activeSpeechLanguage) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(uiMessage) {
+        uiMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearMessage()
+        }
+    }
+
+    val tabs = remember(strings) {
+        listOf(
+            NavTab(NovaRoutes.HOME, strings.navHome, Icons.Filled.Home, "nav_home"),
+            NavTab(NovaRoutes.LANGUAGES, strings.navLanguages, Icons.Filled.Translate, "nav_languages"),
+            NavTab(NovaRoutes.SETUP, strings.navSetup, Icons.Filled.Shield, "nav_setup"),
+            NavTab(NovaRoutes.SETTINGS, strings.navSettings, Icons.Filled.Settings, "nav_settings")
+        )
+    }
+
+    val navigateToTab: (String) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo(NovaRoutes.HOME) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+        NovaTheme(themeMode = settings.themeMode) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useRail = maxWidth >= 600.dp && currentRoute != NovaRoutes.JSON_EDITOR
+                val showBottomBar = !useRail && currentRoute != NovaRoutes.JSON_EDITOR
+
+                Scaffold(
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    bottomBar = {
+                        if (showBottomBar) {
+                            NavigationBar {
+                                tabs.forEach { tab ->
+                                    NavigationBarItem(
+                                        selected = currentRoute == tab.route,
+                                        onClick = { navigateToTab(tab.route) },
+                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                        label = { Text(tab.label) },
+                                        modifier = Modifier.testTag(tab.tag)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        if (useRail) {
+                            NavigationRail {
+                                tabs.forEach { tab ->
+                                    NavigationRailItem(
+                                        selected = currentRoute == tab.route,
+                                        onClick = { navigateToTab(tab.route) },
+                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                        label = { Text(tab.label) },
+                                        modifier = Modifier.testTag(tab.tag)
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = if (settings.onboardingCompleted) NovaRoutes.HOME else NovaRoutes.SETUP
+                            ) {
+                                composable(NovaRoutes.HOME) {
+                                    HomeScreen(
+                                        strings = strings,
+                                        settings = settings,
+                                        voiceState = voiceState,
+                                        packStatuses = packStatuses,
+                                        history = history,
+                                        ttsStatus = ttsStatus,
+                                        isAccessibilityConnected = isAccessibilityConnected,
+                                        onMicTap = { viewModel.onMicTapped() },
+                                        onToggleService = { viewModel.toggleWakeService() },
+                                        onSelectSpeechLanguage = { viewModel.setActiveSpeechLanguage(it) },
+                                        onRunTypedCommand = { viewModel.runTypedCommand(it) },
+                                        onConfirmPending = { viewModel.confirmPending() },
+                                        onCancelPending = { viewModel.cancelPending() },
+                                        onPickDisambiguation = { viewModel.pickDisambiguation(it) },
+                                        onOpenLanguages = { navigateToTab(NovaRoutes.LANGUAGES) },
+                                        onOpenSetup = { navigateToTab(NovaRoutes.SETUP) },
+                                        onInstallTtsVoice = { viewModel.openTtsInstaller() },
+                                        onDismissTtsMissing = { viewModel.dismissMissingTts() },
+                                        onDeleteHistoryItem = { viewModel.deleteHistoryItem(it) },
+                                        onClearHistory = { viewModel.clearHistory() }
+                                    )
+                                }
+
+                                composable(NovaRoutes.LANGUAGES) {
+                                    LanguagesScreen(
+                                        strings = strings,
+                                        settings = settings,
+                                        packStatuses = packStatuses,
+                                        voskStatuses = voskStatuses,
+                                        freeStorageBytes = freeStorageBytes,
+                                        onDownloadSherpa = { viewModel.downloadSherpaPack(it) },
+                                        onVerifySherpa = { viewModel.verifySherpaPack(it) },
+                                        onDeleteSherpa = { viewModel.deleteSherpaPack(it) },
+                                        onCancelDownload = { viewModel.cancelDownload(it) },
+                                        onSetActiveSpeechLanguage = { viewModel.setActiveSpeechLanguage(it) },
+                                        onDownloadVosk = { viewModel.downloadVoskPack(it) },
+                                        onDeleteVosk = { viewModel.deleteVoskPack(it) },
+                                        onSelectVoskVariant = { viewModel.setVoskVariant(it) },
+                                        onEditCommandsJson = { code ->
+                                            jsonEditorLanguage = code
+                                            navController.navigate(NovaRoutes.JSON_EDITOR)
+                                        }
+                                    )
+                                }
+
+                                composable(NovaRoutes.SETUP) {
+                                    PermissionsScreen(
+                                        strings = strings,
+                                        permissions = permissions,
+                                        showFinishButton = !settings.onboardingCompleted,
+                                        onRefreshPermissions = { viewModel.refreshEnvironment() },
+                                        onFinishSetup = {
+                                            viewModel.completeOnboarding()
+                                            navigateToTab(NovaRoutes.HOME)
+                                        }
+                                    )
+                                }
+
+                                composable(NovaRoutes.SETTINGS) {
+                                    SettingsScreen(
+                                        strings = strings,
+                                        settings = settings,
+                                        wakeVocabResult = wakeVocabResult,
+                                        onWakePhraseDraftChanged = { viewModel.checkWakeWordVocabulary(it) },
+                                        onSaveWakePhrase = { viewModel.saveWakeWord(it) },
+                                        onSelectUiLanguage = { viewModel.setUiLanguage(it) },
+                                        onSelectThemeMode = { viewModel.setThemeMode(it) },
+                                        onToggleSpeakResponses = { viewModel.setSpeakResponses(it) },
+                                        onToggleStartOnBoot = { viewModel.setStartOnBoot(it) },
+                                        onOpenCommandJsonEditor = { code ->
+                                            jsonEditorLanguage = code
+                                            navController.navigate(NovaRoutes.JSON_EDITOR)
+                                        },
+                                        onOpenSetupChecklist = { navigateToTab(NovaRoutes.SETUP) }
+                                    )
+                                }
+
+                                composable(NovaRoutes.JSON_EDITOR) {
+                                    CommandJsonEditorScreen(
+                                        initialLanguageCode = jsonEditorLanguage,
+                                        loadJson = { viewModel.loadCommandJson(it) },
+                                        getFilePath = { viewModel.getEditableJsonPath(it) },
+                                        saveJson = { code, raw -> viewModel.saveCommandJson(code, raw) },
+                                        resetJson = { viewModel.resetCommandJson(it) },
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

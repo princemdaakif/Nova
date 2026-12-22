@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Nova</string>
+    <string name="app_tagline">Offline Voice &amp; Screen Assistant</string>
+    <string name="app_author">App by: Mohammed Aakif</string>
+    <string name="accessibility_service_description">Nova reads screen controls on your device to tap, scroll, type, label clickable items with numbers, and assist across apps. Sensitive screens (passwords, OTP, banking, payments) are automatically protected and never read or acted upon. Voice and screen data never leave your phone.</string>
+    <string name="voice_interaction_label">Nova Voice Assistant</string>
+    <string name="notif_channel_listening">Nova Voice Listening</string>
+    <string name="notif_channel_listening_desc">Persistent status while Nova is listening for wake word or commands</string>
+    <string name="notif_channel_boot">Nova Start Prompt</string>
+    <string name="notif_channel_boot_desc">Tap-to-start notification after device reboot when Android restricts background mic launch</string>
+    <string name="notif_channel_downloads">Nova Model Downloads</string>
+    <string name="notif_channel_downloads_desc">Progress for offline speech language pack downloads</string>
+</resources>
