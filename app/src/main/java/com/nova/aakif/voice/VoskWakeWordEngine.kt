@@ -48,11 +48,14 @@ class VoskWakeWordEngine(
 
     fun checkWakeWordVocabulary(wakePhrase: String, variant: VoskVariant): WakeWordVocabResult {
         val vocabFile = packRepository.getVoskVocabularyFile(variant)
-            ?: return WakeWordVocabResult(
-                modelInstalled = false,
-                allWordsInVocabulary = false,
+        if (vocabFile == null) {
+            val installed = packRepository.isVoskInstalled(variant)
+            return WakeWordVocabResult(
+                modelInstalled = installed,
+                allWordsInVocabulary = installed,
                 missingWords = emptyList()
             )
+        }
         val vocab = loadVocabulary(vocabFile)
         val words = wakePhrase.trim().lowercase()
             .split(Regex("[^a-z0-9']+"))

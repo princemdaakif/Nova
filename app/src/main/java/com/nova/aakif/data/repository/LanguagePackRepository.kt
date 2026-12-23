@@ -535,12 +535,23 @@ class LanguagePackRepository(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    private fun isVoskDirValid(dir: File): Boolean {
-        if (!dir.exists() || !dir.isDirectory) return false
-        val am = File(dir, "am/final.mdl")
-        val conf = File(dir, "conf/model.conf")
-        val words = listOf(File(dir, "graph/words.txt"), File(dir, "words.txt")).any { it.exists() }
-        return am.exists() && conf.exists() && words
+    private fun isVoskDirValid(dir: File): Boolean = isValidVoskModelDirectory(dir)
+
+    companion object {
+        internal fun isValidVoskModelDirectory(dir: File): Boolean {
+            if (!dir.exists() || !dir.isDirectory) return false
+            val am = File(dir, "am/final.mdl")
+            val conf = File(dir, "conf/model.conf")
+            // Small Vosk models (en-in-0.4, en-us-0.15) ship compiled FST graphs (HCLr.fst / Gr.fst)
+            // without a plain-text graph/words.txt file.
+            val hasGraphOrWords = listOf(
+                File(dir, "graph/HCLr.fst"),
+                File(dir, "graph/Gr.fst"),
+                File(dir, "graph/words.txt"),
+                File(dir, "words.txt")
+            ).any { it.exists() && it.length() > 0L }
+            return am.exists() && am.length() > 0L && conf.exists() && hasGraphOrWords
+        }
     }
 
     private suspend fun downloadFileWithProgress(
