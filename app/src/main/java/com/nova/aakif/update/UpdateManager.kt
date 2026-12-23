@@ -84,28 +84,48 @@ object UpdateSecurityUtils {
         return false
     }
 
-    fun extractApkAssetFromReleaseJson(json: String): GitHubReleaseInfo? {
+    fun extractApkAssetFromReleaseJson(
+        json: String,
+        supportedAbis: List<String> = Build.SUPPORTED_ABIS?.toList().orEmpty()
+    ): GitHubReleaseInfo? {
         val root = runCatching { JSONObject(json) }.getOrNull() ?: return null
         val tag = root.optString("tag_name").trim()
         if (tag.isEmpty()) return null
         val assets = root.optJSONArray("assets") ?: return null
+        val candidates = mutableListOf<GitHubReleaseInfo>()
+        val candidateNames = mutableListOf<String>()
         for (i in 0 until assets.length()) {
             val a = assets.optJSONObject(i) ?: continue
-            val name = a.optString("name")
+            val name = a.optString("name").trim()
             val url = a.optString("browser_download_url")
             val size = a.optLong("size", 0L)
-            if ((name.equals("Nova.apk", ignoreCase = true) || name.endsWith(".apk", ignoreCase = true)) &&
-                isAllowedHttpsUrl(url)
-            ) {
-                return GitHubReleaseInfo(
-                    tagName = tag,
-                    versionName = tag.removePrefix("v").removePrefix("V"),
-                    apkDownloadUrl = url,
-                    apkSizeBytes = size
+            if (name.endsWith(".apk", ignoreCase = true) && isAllowedHttpsUrl(url)) {
+                candidateNames.add(name.lowercase())
+                candidates.add(
+                    GitHubReleaseInfo(
+                        tagName = tag,
+                        versionName = tag.removePrefix("v").removePrefix("V"),
+                        apkDownloadUrl = url,
+                        apkSizeBytes = size
+                    )
                 )
             }
         }
-        return null
+        if (candidates.isEmpty()) return null
+
+        val prefersArm64 = supportedAbis.any { it.equals("arm64-v8a", ignoreCase = true) }
+        val arm64Idx = if (prefersArm64) {
+            candidateNames.indexOfFirst { it.contains("arm64") }
+        } else -1
+        if (arm64Idx >= 0) return candidates[arm64Idx]
+
+        val universalIdx = candidateNames.indexOfFirst { it.contains("universal") }
+        if (universalIdx >= 0) return candidates[universalIdx]
+
+        val novaIdx = candidateNames.indexOfFirst { it == "nova.apk" }
+        if (novaIdx >= 0) return candidates[novaIdx]
+
+        return candidates.first()
     }
 }
 

@@ -25,6 +25,7 @@ class OnDeviceGemmaEngine(private val context: Context) {
     private var loadedPath: String? = null
 
     @Volatile
+    @Suppress("DEPRECATION")
     private var llm: LlmInference? = null
 
     fun isModelFileReady(path: String): Boolean {
@@ -88,6 +89,7 @@ class OnDeviceGemmaEngine(private val context: Context) {
     }
 
     @Synchronized
+    @Suppress("DEPRECATION")
     private fun getOrCreateLlm(modelPath: String): LlmInference? {
         if (llm != null && loadedPath == modelPath) return llm
         if (!isModelFileReady(modelPath)) return null

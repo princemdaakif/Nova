@@ -19,11 +19,17 @@ import com.nova.aakif.data.model.MixedAsrModelVariant
 import com.nova.aakif.data.model.PackStatus
 import com.nova.aakif.data.model.SpeakerModelVariant
 import com.nova.aakif.data.model.VoskVariant
+import com.nova.aakif.data.repository.BundleDownloadState
+import com.nova.aakif.data.repository.NetworkKind
 import com.nova.aakif.update.UpdateCheckWorker
 import com.nova.aakif.update.UpdateUiState
+import com.nova.aakif.voice.MixedLanguagePlanner
 import com.nova.aakif.voice.ModelComparisonResult
+import com.nova.aakif.voice.MultilingualScriptHelper
 import com.nova.aakif.voice.NovaVoiceService
+import com.nova.aakif.voice.PlannerContext
 import com.nova.aakif.voice.TtsStatus
+import com.nova.aakif.voice.UtteranceCleaner
 import com.nova.aakif.voice.VoiceEngineState
 import com.nova.aakif.voice.VoiceMatchResult
 import com.nova.aakif.voice.VoiceProfileSummary
@@ -37,6 +43,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+data class CommandPreviewResult(
+    val rawText: String,
+    val cleanedText: String,
+    val primaryScript: String,
+    val isCodeSwitched: Boolean,
+    val ttsLocaleTag: String,
+    val plannedSteps: List<String>
+)
 
 class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -57,6 +72,8 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
     val mixedStatuses: StateFlow<Map<String, PackStatus>> = app.languagePackRepository.mixedStatuses
 
     val vadStatus: StateFlow<PackStatus> = app.languagePackRepository.vadStatus
+
+    val bundleState: StateFlow<BundleDownloadState> = app.languagePackRepository.bundleState
 
     val voiceProfileSummary: StateFlow<VoiceProfileSummary> = app.speakerEngine.profileSummary
 
@@ -104,6 +121,9 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isComparingModels = MutableStateFlow(false)
     val isComparingModels: StateFlow<Boolean> = _isComparingModels.asStateFlow()
+
+    private val _commandPreview = MutableStateFlow<CommandPreviewResult?>(null)
+    val commandPreview: StateFlow<CommandPreviewResult?> = _commandPreview.asStateFlow()
 
     init {
         refreshEnvironment()
@@ -163,6 +183,7 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
     fun runTypedCommand(commandText: String) {
         val trimmed = commandText.trim()
         if (trimmed.isEmpty()) return
+        _commandPreview.value = null
         viewModelScope.launch {
             app.voiceCoordinator.processUtterance(
                 rawUtterance = trimmed,
@@ -170,6 +191,61 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
                 engineUsed = "Typed Input"
             )
         }
+    }
+
+    /**
+     * Dry-runs the real offline multilingual pipeline (script detection, cleanup,
+     * user dictionary, and rule-based multi-step planner) without executing any device action.
+     */
+    fun previewCommand(commandText: String) {
+        val trimmed = commandText.trim()
+        if (trimmed.isEmpty()) {
+            _commandPreview.value = null
+            return
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            val s = settings.value
+            val scriptProfile = MultilingualScriptHelper.detectScript(trimmed)
+            val enCfg = app.commandConfigRepository.getConfig("en")
+            val hiCfg = app.commandConfigRepository.getConfig("hi")
+            val urCfg = app.commandConfigRepository.getConfig("ur")
+            val mergedCfg = CommandConfig.merge(
+                languageCode = MIXED_LANGUAGE_CODE,
+                languageName = "Mixed (EN/HI/UR/Dakhni)",
+                nativeName = "Mixed",
+                configs = listOf(enCfg, hiCfg, urCfg)
+            )
+            val cleaned = UtteranceCleaner.clean(trimmed, mergedCfg)
+            val dict = app.userDictionaryStore.snapshot()
+            val runtime = voiceState.value
+            val steps = MixedLanguagePlanner.plan(
+                rawUtterance = cleaned.ifBlank { trimmed },
+                dictionary = dict,
+                context = PlannerContext(
+                    lastAppName = s.lastAppName,
+                    lastContactName = s.lastContactName,
+                    lastDraftedText = runtime.lastDraftedText,
+                    wakePhrase = s.wakeWord
+                ),
+                activeConfig = mergedCfg,
+                englishConfig = enCfg
+            )
+            val stepLabels = steps.mapIndexed { idx, step ->
+                "${idx + 1}. ${step.description.replaceFirstChar { it.uppercase() }} → ${step.intent::class.simpleName}"
+            }
+            _commandPreview.value = CommandPreviewResult(
+                rawText = trimmed,
+                cleanedText = cleaned.ifBlank { trimmed },
+                primaryScript = scriptProfile.primaryScript.name,
+                isCodeSwitched = scriptProfile.isCodeSwitched,
+                ttsLocaleTag = scriptProfile.preferredTtsLocaleTag,
+                plannedSteps = stepLabels
+            )
+        }
+    }
+
+    fun clearCommandPreview() {
+        _commandPreview.value = null
     }
 
     fun confirmPending() {
@@ -240,6 +316,34 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelDownload(key: String) {
         app.languagePackRepository.cancelDownload(key)
+    }
+
+    fun checkNetworkKind(): NetworkKind = app.languagePackRepository.checkNetworkKind()
+
+    fun downloadRecommendedMixedBundle() {
+        viewModelScope.launch {
+            val res = app.languagePackRepository.downloadRecommendedMixedBundle()
+            _freeStorageBytes.value = withContext(Dispatchers.IO) {
+                app.languagePackRepository.availableInternalBytes()
+            }
+            checkWakeWordVocabulary(settings.value.wakeWord, VoskVariant.EN_IN)
+            res.onSuccess {
+                app.preferences.setVoskVariant(VoskVariant.EN_IN)
+                app.preferences.setSpeakerModelVariant(SpeakerModelVariant.WESPEAKER_RESNET34)
+                app.preferences.setMixedAsrVariant(MixedAsrModelVariant.HINGLISH_SWIFT)
+                app.sherpaEngine.setPreferredMixedVariant(MixedAsrModelVariant.HINGLISH_SWIFT)
+                app.preferences.setActiveSpeechLanguage(MIXED_LANGUAGE_CODE)
+                _uiMessage.value = "Recommended Mixed bundle installed and activated!"
+            }.onFailure { err ->
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    _uiMessage.value = err.message ?: "Bundle download failed."
+                }
+            }
+        }
+    }
+
+    fun cancelRecommendedBundle() {
+        app.languagePackRepository.cancelRecommendedBundle()
     }
 
     fun setVoskVariant(variant: VoskVariant) {

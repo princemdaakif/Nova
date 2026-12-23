@@ -1,6 +1,8 @@
 package com.nova.aakif.data.repository
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.StatFs
 import com.nova.aakif.data.model.LanguageCatalog
 import com.nova.aakif.data.model.LanguageInfo
@@ -39,6 +41,22 @@ data class InstalledWhisperPaths(
     val decoderFile: File,
     val tokensFile: File,
     val variant: MixedAsrModelVariant
+)
+
+enum class NetworkKind {
+    WIFI,
+    METERED,
+    OFFLINE
+}
+
+data class BundleDownloadState(
+    val active: Boolean = false,
+    val currentLabel: String = "",
+    val completedCount: Int = 0,
+    val totalCount: Int = 4,
+    val overallProgress: Float = 0f,
+    val error: String? = null,
+    val completedMessage: String? = null
 )
 
 class LanguagePackRepository(private val context: Context) {
@@ -88,7 +106,28 @@ class LanguagePackRepository(private val context: Context) {
     private val _vadStatus = MutableStateFlow<PackStatus>(PackStatus.NotInstalled)
     val vadStatus: StateFlow<PackStatus> = _vadStatus.asStateFlow()
 
+    private val _bundleState = MutableStateFlow(BundleDownloadState())
+    val bundleState: StateFlow<BundleDownloadState> = _bundleState.asStateFlow()
+
     private val activeJobs = ConcurrentHashMap<String, Job>()
+
+    @Volatile
+    private var bundleJob: Job? = null
+
+    fun checkNetworkKind(): NetworkKind {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return NetworkKind.OFFLINE
+        val network = cm.activeNetwork ?: return NetworkKind.OFFLINE
+        val caps = cm.getNetworkCapabilities(network) ?: return NetworkKind.OFFLINE
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return NetworkKind.OFFLINE
+        return if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        ) {
+            NetworkKind.WIFI
+        } else {
+            NetworkKind.METERED
+        }
+    }
 
     fun availableInternalBytes(): Long {
         return runCatching {
@@ -366,6 +405,105 @@ class LanguagePackRepository(private val context: Context) {
 
     fun cancelDownload(key: String) {
         activeJobs.remove(key)?.cancel()
+    }
+
+    fun cancelRecommendedBundle() {
+        bundleJob?.cancel()
+        bundleJob = null
+        activeJobs.remove(SileroVadModelInfo.ID)?.cancel()
+        activeJobs.remove(VoskVariant.EN_IN.id)?.cancel()
+        activeJobs.remove(SpeakerModelVariant.WESPEAKER_RESNET34.id)?.cancel()
+        activeJobs.remove(MixedAsrModelVariant.HINGLISH_SWIFT.id)?.cancel()
+        _bundleState.value = BundleDownloadState(
+            active = false,
+            error = "Bundle download cancelled."
+        )
+    }
+
+    suspend fun downloadRecommendedMixedBundle(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (bundleJob?.isActive == true) return@withContext Result.success(Unit)
+        if (checkNetworkKind() == NetworkKind.OFFLINE) {
+            val msg = "No internet connection. Connect to Wi-Fi to download the Mixed bundle."
+            _bundleState.value = BundleDownloadState(active = false, error = msg)
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+
+        val steps = listOf(
+            Triple(SileroVadModelInfo.ID, SileroVadModelInfo.DISPLAY_NAME, SileroVadModelInfo.EXPECTED_BYTES) to
+                suspend { if (getValidSileroVadFile() == null) downloadSileroVad() else Result.success(Unit) },
+            Triple(VoskVariant.EN_IN.id, "Vosk English (India)", VoskVariant.EN_IN.expectedZipBytes) to
+                suspend { if (!isVoskInstalled(VoskVariant.EN_IN)) downloadVoskPack(VoskVariant.EN_IN) else Result.success(Unit) },
+            Triple(SpeakerModelVariant.WESPEAKER_RESNET34.id, "WeSpeaker Voice Lock", SpeakerModelVariant.WESPEAKER_RESNET34.expectedBytes) to
+                suspend {
+                    if (getValidSpeakerModelFile(SpeakerModelVariant.WESPEAKER_RESNET34) == null) {
+                        downloadSpeakerModel(SpeakerModelVariant.WESPEAKER_RESNET34)
+                    } else Result.success(Unit)
+                },
+            Triple(MixedAsrModelVariant.HINGLISH_SWIFT.id, MixedAsrModelVariant.HINGLISH_SWIFT.displayName, MixedAsrModelVariant.HINGLISH_SWIFT.totalDownloadBytes) to
+                suspend {
+                    if (getValidWhisperPaths(MixedAsrModelVariant.HINGLISH_SWIFT) == null) {
+                        downloadMixedAsrPack(MixedAsrModelVariant.HINGLISH_SWIFT)
+                    } else Result.success(Unit)
+                }
+        )
+
+        val remainingBytes = steps.sumOf { (meta, _) ->
+            val installed = when (meta.first) {
+                SileroVadModelInfo.ID -> getValidSileroVadFile() != null
+                VoskVariant.EN_IN.id -> isVoskInstalled(VoskVariant.EN_IN)
+                SpeakerModelVariant.WESPEAKER_RESNET34.id -> getValidSpeakerModelFile(SpeakerModelVariant.WESPEAKER_RESNET34) != null
+                else -> getValidWhisperPaths(MixedAsrModelVariant.HINGLISH_SWIFT) != null
+            }
+            if (installed) 0L else meta.third
+        }
+        val freeBytes = availableInternalBytes()
+        if (remainingBytes > 0L && freeBytes > 0L && freeBytes < remainingBytes + (60L * 1024L * 1024L)) {
+            val msg = "Low storage: need ${formatByteSize(remainingBytes + 60L * 1024L * 1024L)} free."
+            _bundleState.value = BundleDownloadState(active = false, error = msg)
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+
+        val currentJob = currentCoroutineContext()[Job]
+        bundleJob = currentJob
+        return@withContext try {
+            steps.forEachIndexed { idx, (meta, action) ->
+                ensureActive()
+                _bundleState.value = BundleDownloadState(
+                    active = true,
+                    currentLabel = meta.second,
+                    completedCount = idx,
+                    totalCount = steps.size,
+                    overallProgress = idx.toFloat() / steps.size.toFloat()
+                )
+                val res = action()
+                if (res.isFailure) {
+                    val ex = res.exceptionOrNull()
+                    if (ex is CancellationException) throw ex
+                    val errMsg = "${meta.second}: ${ex?.message ?: "Download failed"}"
+                    _bundleState.value = BundleDownloadState(
+                        active = false,
+                        completedCount = idx,
+                        totalCount = steps.size,
+                        overallProgress = idx.toFloat() / steps.size.toFloat(),
+                        error = errMsg
+                    )
+                    return@withContext Result.failure(IllegalStateException(errMsg, ex))
+                }
+            }
+            _bundleState.value = BundleDownloadState(
+                active = false,
+                completedCount = steps.size,
+                totalCount = steps.size,
+                overallProgress = 1f,
+                completedMessage = "Recommended Mixed bundle ready! Offline mixed mode activated."
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            _bundleState.value = BundleDownloadState(active = false, error = "Bundle download cancelled.")
+            Result.failure(e)
+        } finally {
+            if (bundleJob === currentJob) bundleJob = null
+        }
     }
 
     private fun getSherpaModelFile(lang: LanguageInfo): File =

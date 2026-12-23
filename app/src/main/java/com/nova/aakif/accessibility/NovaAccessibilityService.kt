@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -470,7 +471,12 @@ class NovaAccessibilityService : AccessibilityService() {
                 // Check node itself, siblings in parent row, or parent container for a checkable switch
                 val checkable = findCheckableInRow(node)
                 if (checkable != null) {
-                    val isOn = checkable.isChecked
+                    val isOn = if (Build.VERSION.SDK_INT >= 36) {
+                        checkable.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
+                    } else {
+                        @Suppress("DEPRECATION")
+                        checkable.isChecked
+                    }
                     if (isOn == desiredState) {
                         return AccessibilityActionResult(true, "Already ${if (desiredState) "ON" else "OFF"}")
                     }

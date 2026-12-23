@@ -80,12 +80,14 @@ fun NovaApp(viewModel: NovaViewModel) {
     val speakerStatuses by viewModel.speakerStatuses.collectAsStateWithLifecycle()
     val mixedStatuses by viewModel.mixedStatuses.collectAsStateWithLifecycle()
     val vadStatus by viewModel.vadStatus.collectAsStateWithLifecycle()
+    val bundleState by viewModel.bundleState.collectAsStateWithLifecycle()
     val voiceProfileSummary by viewModel.voiceProfileSummary.collectAsStateWithLifecycle()
     val dictionary by viewModel.dictionary.collectAsStateWithLifecycle()
     val toolsData by viewModel.toolsData.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val comparisonResults by viewModel.comparisonResults.collectAsStateWithLifecycle()
     val isComparingModels by viewModel.isComparingModels.collectAsStateWithLifecycle()
+    val commandPreview by viewModel.commandPreview.collectAsStateWithLifecycle()
     val recordingLevel by viewModel.recordingLevel.collectAsStateWithLifecycle()
     val isRecordingClip by viewModel.isRecordingClip.collectAsStateWithLifecycle()
     val lastVoiceTestResult by viewModel.lastVoiceTestResult.collectAsStateWithLifecycle()
@@ -203,10 +205,13 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         ttsStatus = ttsStatus,
                                         isAccessibilityConnected = isAccessibilityConnected,
                                         voiceLockBadge = lockBadge,
+                                        commandPreview = commandPreview,
                                         onMicTap = { viewModel.onMicTapped() },
                                         onToggleService = { viewModel.toggleWakeService() },
                                         onSelectSpeechLanguage = { viewModel.setActiveSpeechLanguage(it) },
                                         onRunTypedCommand = { viewModel.runTypedCommand(it) },
+                                        onPreviewCommand = { viewModel.previewCommand(it) },
+                                        onClearCommandPreview = { viewModel.clearCommandPreview() },
                                         onConfirmPending = { viewModel.confirmPending() },
                                         onCancelPending = { viewModel.cancelPending() },
                                         onPickDisambiguation = { viewModel.pickDisambiguation(it) },
@@ -228,9 +233,15 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         packStatuses = packStatuses,
                                         voskStatuses = voskStatuses,
                                         mixedStatuses = mixedStatuses,
+                                        speakerStatuses = speakerStatuses,
+                                        vadStatus = vadStatus,
+                                        bundleState = bundleState,
                                         comparisonResults = comparisonResults,
                                         isComparingModels = isComparingModels,
                                         freeStorageBytes = freeStorageBytes,
+                                        onCheckNetwork = { viewModel.checkNetworkKind() },
+                                        onDownloadRecommendedBundle = { viewModel.downloadRecommendedMixedBundle() },
+                                        onCancelRecommendedBundle = { viewModel.cancelRecommendedBundle() },
                                         onDownloadSherpa = { viewModel.downloadSherpaPack(it) },
                                         onVerifySherpa = { viewModel.verifySherpaPack(it) },
                                         onDeleteSherpa = { viewModel.deleteSherpaPack(it) },

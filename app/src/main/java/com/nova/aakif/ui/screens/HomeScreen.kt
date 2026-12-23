@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -42,9 +43,9 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,6 +84,7 @@ import com.nova.aakif.data.local.CommandHistoryEntity
 import com.nova.aakif.data.local.NovaSettings
 import com.nova.aakif.data.model.LanguageCatalog
 import com.nova.aakif.data.model.PackStatus
+import com.nova.aakif.ui.CommandPreviewResult
 import com.nova.aakif.ui.i18n.UiStrings
 import com.nova.aakif.ui.theme.NovaSuccess
 import com.nova.aakif.ui.theme.NovaWarning
@@ -102,10 +104,13 @@ fun HomeScreen(
     ttsStatus: TtsStatus,
     isAccessibilityConnected: Boolean,
     voiceLockBadge: String = "",
+    commandPreview: CommandPreviewResult? = null,
     onMicTap: () -> Unit,
     onToggleService: () -> Unit,
     onSelectSpeechLanguage: (String) -> Unit,
     onRunTypedCommand: (String) -> Unit,
+    onPreviewCommand: (String) -> Unit = {},
+    onClearCommandPreview: () -> Unit = {},
     onConfirmPending: () -> Unit,
     onCancelPending: () -> Unit,
     onPickDisambiguation: (Int) -> Unit,
@@ -345,7 +350,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.VolumeOff,
+                                imageVector = Icons.AutoMirrored.Filled.VolumeOff,
                                 contentDescription = strings.missingTtsTitle,
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -375,38 +380,25 @@ fun HomeScreen(
             }
         }
 
-        // Typed offline command bar (great for quick command entry or accessibility testing)
+        // Built-in Text Command Tester (Dry Run planner preview + real Run with confirmations)
         item {
-            OutlinedTextField(
-                value = typedQuery,
-                onValueChange = { typedQuery = it },
-                placeholder = { Text(strings.typeCommandHint) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (typedQuery.isNotBlank()) {
-                            onRunTypedCommand(typedQuery)
-                            typedQuery = ""
-                        }
-                    }
-                ),
-                trailingIcon = {
-                    IconButton(
-                        onClick = {
-                            if (typedQuery.isNotBlank()) {
-                                onRunTypedCommand(typedQuery)
-                                typedQuery = ""
-                            }
-                        },
-                        modifier = Modifier.testTag("run_typed_command_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = strings.runCommand)
+            CommandTesterCard(
+                hint = strings.typeCommandHint,
+                runLabel = strings.runCommand,
+                typedQuery = typedQuery,
+                onQueryChange = {
+                    typedQuery = it
+                    if (it.isBlank()) onClearCommandPreview()
+                },
+                preview = commandPreview,
+                onDryRun = { onPreviewCommand(typedQuery) },
+                onRun = {
+                    if (typedQuery.isNotBlank()) {
+                        onRunTypedCommand(typedQuery)
+                        typedQuery = ""
                     }
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("typed_command_input")
+                onDismissPreview = onClearCommandPreview
             )
         }
 
@@ -455,6 +447,169 @@ fun HomeScreen(
                     onEdit = { corrected -> onEditHistoryItem(item.rawUtterance, corrected) },
                     onDelete = { onDeleteHistoryItem(item.id) }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommandTesterCard(
+    hint: String,
+    runLabel: String,
+    typedQuery: String,
+    onQueryChange: (String) -> Unit,
+    preview: CommandPreviewResult?,
+    onDryRun: () -> Unit,
+    onRun: () -> Unit,
+    onDismissPreview: () -> Unit
+) {
+    val samples = remember {
+        listOf(
+            "WhatsApp kholo",
+            "Abba ku call karo",
+            "وائی فائی بند کرو",
+            "Brightness kam karo"
+        )
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("command_tester_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Science,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Test a Command",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(samples) { sample ->
+                    FilterChip(
+                        selected = typedQuery == sample,
+                        onClick = { onQueryChange(sample) },
+                        label = { Text(sample, maxLines = 1) }
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = typedQuery,
+                onValueChange = onQueryChange,
+                placeholder = { Text(hint) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onRun() }),
+                trailingIcon = {
+                    if (typedQuery.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear command")
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("typed_command_input")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDryRun,
+                    enabled = typedQuery.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dry_run_command_button")
+                ) {
+                    Icon(Icons.Filled.Science, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Dry Run")
+                }
+                Button(
+                    onClick = onRun,
+                    enabled = typedQuery.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("run_typed_command_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(runLabel)
+                }
+            }
+
+            if (preview != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("command_preview_panel")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Dry Run Preview (no actions executed)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = onDismissPreview) {
+                                Icon(Icons.Filled.Close, contentDescription = "Dismiss preview", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Text(
+                            text = "Script: ${preview.primaryScript}" +
+                                (if (preview.isCodeSwitched) " (Mixed)" else "") +
+                                " • TTS: ${preview.ttsLocaleTag}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Cleaned: \"${preview.cleanedText}\"",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (preview.plannedSteps.isEmpty()) {
+                            Text(
+                                text = "No matching action plan found.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NovaWarning
+                            )
+                        } else {
+                            preview.plannedSteps.forEach { step ->
+                                Text(
+                                    text = step,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

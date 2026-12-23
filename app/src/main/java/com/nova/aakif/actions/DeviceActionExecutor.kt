@@ -812,7 +812,7 @@ class DeviceActionExecutor(
         val resolved = pm.queryIntentActivities(intent, 0)
         return resolved.mapNotNull { info ->
             val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-            val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+            val label = info.loadLabel(pm).toString().trim()
             if (label.isEmpty()) null else LaunchableApp(label, pkg)
         }.distinctBy { it.packageName }
     }

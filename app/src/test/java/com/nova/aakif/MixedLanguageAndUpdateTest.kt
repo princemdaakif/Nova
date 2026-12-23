@@ -204,4 +204,33 @@ class MixedLanguageAndUpdateTest {
         assertEquals("Abba", step.contactQuery)
         assertFalse(injectedMessage.isBlank())
     }
+
+    @Test
+    fun updateSecurityUtilsPrefersMatchingAbiAsset() {
+        val multiAbiJson = """
+            {
+              "tag_name": "v1.0.15",
+              "assets": [
+                {
+                  "name": "Nova-universal.apk",
+                  "browser_download_url": "https://github.com/MohammedAakif/nova/releases/download/v1.0.15/Nova-universal.apk",
+                  "size": 300000000
+                },
+                {
+                  "name": "Nova-arm64.apk",
+                  "browser_download_url": "https://github.com/MohammedAakif/nova/releases/download/v1.0.15/Nova-arm64.apk",
+                  "size": 95000000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val arm64Pick = UpdateSecurityUtils.extractApkAssetFromReleaseJson(multiAbiJson, listOf("arm64-v8a", "armeabi-v7a"))
+        assertNotNull(arm64Pick)
+        assertTrue(arm64Pick!!.apkDownloadUrl.endsWith("Nova-arm64.apk"))
+
+        val x86Pick = UpdateSecurityUtils.extractApkAssetFromReleaseJson(multiAbiJson, listOf("x86_64"))
+        assertNotNull(x86Pick)
+        assertTrue(x86Pick!!.apkDownloadUrl.endsWith("Nova-universal.apk"))
+    }
 }
