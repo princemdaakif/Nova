@@ -8,6 +8,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.nova.aakif.BuildConfig
 import com.nova.aakif.NovaApplication
 import java.util.concurrent.TimeUnit
 
@@ -17,6 +18,7 @@ class UpdateCheckWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (BuildConfig.DEBUG) return Result.success()
         val app = applicationContext as? NovaApplication ?: return Result.success()
         val settings = app.preferences.current()
         if (!settings.autoUpdateEnabled) return Result.success()
@@ -30,7 +32,7 @@ class UpdateCheckWorker(
         fun scheduleDaily(context: Context, enabled: Boolean) {
             runCatching {
                 val wm = WorkManager.getInstance(context)
-                if (!enabled) {
+                if (BuildConfig.DEBUG || !enabled) {
                     wm.cancelUniqueWork(UNIQUE_WORK_NAME)
                     return@runCatching
                 }

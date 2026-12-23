@@ -192,7 +192,7 @@ class NovaVoiceCoordinator(
             )
 
             // When Voice Lock is active, always capture audio PCM via Vosk or Sherpa so every command & "yes" is speaker-verified!
-            val (captureResult, engineUsed) = if (isMixedMode) {
+            var (captureResult, engineUsed) = if (isMixedMode) {
                 sherpaEngine.setPreferredMixedVariant(settings.mixedAsrVariant)
                 val bestMixed = languagePackRepository.pickBestInstalledMixedVariant(settings.mixedAsrVariant)
                 if (bestMixed != null) {
@@ -297,14 +297,38 @@ class NovaVoiceCoordinator(
                 res to if (voiceLockActive) "Sherpa IndicConformer + Voice Lock" else "Sherpa IndicConformer"
             }
 
-            val captured = captureResult.getOrElse { err ->
+            var captured = captureResult.getOrElse { err ->
                 if (!inContinuousSession) {
                     handleErrorResponse(err.message ?: "Speech capture failed.", lang.localeTag, settings.speakResponses)
                 }
                 return@withLock false
             }
 
-            if (captured.text.isBlank()) {
+            // Automatic same-audio cross-engine fallback if primary model returned blank or Whisper junk artifacts
+            if (isMixedMode &&
+                MultilingualScriptHelper.isLikelyBlankOrJunk(captured.text) &&
+                captured.audioSamples.size >= captured.sampleRate / 3
+            ) {
+                val fallbackKeys = buildList {
+                    com.nova.aakif.data.model.MixedAsrModelVariant.entries.forEach { v ->
+                        if (languagePackRepository.getValidWhisperPaths(v) != null) add(v.id to v.displayName)
+                    }
+                    if (languagePackRepository.getSherpaModelPaths("hi") != null) add("hi" to "IndicConformer HI")
+                    if (languagePackRepository.getSherpaModelPaths("ur") != null) add("ur" to "IndicConformer UR")
+                }.filterNot { (_, label) -> engineUsed.contains(label, ignoreCase = true) }
+
+                for ((fbKey, fbLabel) in fallbackKeys) {
+                    val fbRes = sherpaEngine.transcribeSamples(captured.audioSamples, captured.sampleRate, fbKey)
+                    val fbText = fbRes.getOrNull()?.trim().orEmpty()
+                    if (!MultilingualScriptHelper.isLikelyBlankOrJunk(fbText)) {
+                        captured = captured.copy(text = fbText)
+                        engineUsed = "$fbLabel (Auto-Fallback)${if (voiceLockActive) " + Voice Lock" else ""}"
+                        break
+                    }
+                }
+            }
+
+            if (captured.text.isBlank() || MultilingualScriptHelper.isLikelyBlankOrJunk(captured.text)) {
                 _state.value = _state.value.copy(
                     engineState = if (_state.value.isServiceRunning) VoiceEngineState.WAKE_LISTENING else VoiceEngineState.IDLE,
                     statusDetail = if (inContinuousSession) "Session listening..." else "No speech detected.",
@@ -367,9 +391,38 @@ class NovaVoiceCoordinator(
 
     suspend fun processUtterance(rawUtterance: String, languageCode: String, engineUsed: String) {
         val settings = preferences.current()
-        val lang = LanguageCatalog.byCode(if (languageCode == MIXED_LANGUAGE_CODE) "en" else languageCode)
-        val activeConfig = commandConfigRepository.getConfig(if (languageCode == MIXED_LANGUAGE_CODE) "hi" else languageCode)
+        val isMixed = languageCode == MIXED_LANGUAGE_CODE
+        val scriptProfile = MultilingualScriptHelper.detectScript(rawUtterance)
+        val ttsLocaleTag = if (isMixed) {
+            scriptProfile.preferredTtsLocaleTag
+        } else {
+            LanguageCatalog.byCode(languageCode).localeTag
+        }
         val englishConfig = commandConfigRepository.getConfig("en")
+        // Merge EN + HI + UR configs seamlessly in mixed mode so Urdu-script, Devanagari, and English keywords all work!
+        val activeConfig = if (isMixed) {
+            val hiCfg = commandConfigRepository.getConfig("hi")
+            val urCfg = commandConfigRepository.getConfig("ur")
+            com.nova.aakif.data.model.CommandConfig.merge(
+                languageCode = MIXED_LANGUAGE_CODE,
+                languageName = "Mixed (EN/HI/UR/Dakhni)",
+                nativeName = "Mixed",
+                configs = listOf(englishConfig, hiCfg, urCfg)
+            )
+        } else {
+            val primary = commandConfigRepository.getConfig(languageCode)
+            // Also include Urdu/Hindi config opportunistically if utterance itself contains mixed scripts
+            val extra = when {
+                scriptProfile.persoArabicCount > 0 && languageCode != "ur" -> commandConfigRepository.getConfig("ur")
+                scriptProfile.devanagariCount > 0 && languageCode != "hi" -> commandConfigRepository.getConfig("hi")
+                else -> null
+            }
+            if (extra != null) {
+                com.nova.aakif.data.model.CommandConfig.merge(languageCode, primary?.languageName ?: languageCode, primary?.nativeName ?: languageCode, listOf(primary, extra, englishConfig))
+            } else {
+                primary
+            }
+        }
         val dict = userDictionaryStore?.snapshot() ?: com.nova.aakif.data.local.UserDictionaryData()
 
         val cleaned = UtteranceCleaner.clean(rawUtterance, activeConfig)
@@ -382,7 +435,7 @@ class NovaVoiceCoordinator(
         // Session end phrases ("bas", "stop", "band karo") end active listening immediately
         if (currentPending == null && _state.value.isSessionActive && ContinuousSessionHelper.isSessionEndPhrase(cleaned)) {
             endSession("Session ended. Say \"${settings.wakeWord}\" anytime.")
-            ttsManager.speakOfflineOrFallback("Okay, stopping.", lang.localeTag, settings.speakResponses)
+            ttsManager.speakOfflineOrFallback("Okay, stopping.", ttsLocaleTag, settings.speakResponses)
             NovaAccessibilityService.instance?.showToastBanner("Session ended")
             return
         }
@@ -402,7 +455,7 @@ class NovaVoiceCoordinator(
                 pendingConfirmation = confirmReq
             )
             NovaAccessibilityService.instance?.showToastBanner(prompt)
-            ttsManager.speakOfflineOrFallback(prompt, lang.localeTag, settings.speakResponses)
+            ttsManager.speakOfflineOrFallback(prompt, ttsLocaleTag, settings.speakResponses)
             return
         }
 
@@ -458,7 +511,7 @@ class NovaVoiceCoordinator(
         )
 
         if (steps.isEmpty()) {
-            handleErrorResponse("Didn't catch anything. Please try again.", lang.localeTag, settings.speakResponses)
+            handleErrorResponse("Didn't catch anything. Please try again.", ttsLocaleTag, settings.speakResponses)
             return
         }
 
@@ -498,7 +551,7 @@ class NovaVoiceCoordinator(
             }
             // Speak intermediate read-aloud content (e.g. latest message) right away while continuing safe steps
             if (step.intent is NovaIntent.ReadLatestMessage && index < steps.lastIndex) {
-                ttsManager.speakOfflineOrFallback(outcome.responseText, lang.localeTag, settings.speakResponses)
+                ttsManager.speakOfflineOrFallback(outcome.responseText, ttsLocaleTag, settings.speakResponses)
                 delay(400L)
             }
         }
@@ -559,7 +612,7 @@ class NovaVoiceCoordinator(
         )
 
         NovaAccessibilityService.instance?.showToastBanner(combinedResponse)
-        ttsManager.speakOfflineOrFallback(stepResponses.lastOrNull().orEmpty(), lang.localeTag, settings.speakResponses)
+        ttsManager.speakOfflineOrFallback(stepResponses.lastOrNull().orEmpty(), ttsLocaleTag, settings.speakResponses)
     }
 
     suspend fun confirmPending() {

@@ -87,5 +87,37 @@ data class CommandConfig(
                 correctionTriggers = triggers
             )
         }
+
+        /**
+         * Merges multiple language configs (e.g. English + Hindi + Urdu) into one deduplicated
+         * config so mixed-language utterances work seamlessly without manual switching.
+         */
+        fun merge(
+            languageCode: String,
+            languageName: String,
+            nativeName: String,
+            configs: List<CommandConfig?>
+        ): CommandConfig {
+            val valid = configs.filterNotNull()
+            val mergedCommands = linkedMapOf<String, LinkedHashSet<String>>()
+            val mergedFillers = linkedSetOf<String>()
+            val mergedTriggers = linkedSetOf<String>()
+            for (cfg in valid) {
+                for ((k, list) in cfg.commands) {
+                    val bucket = mergedCommands.getOrPut(k) { linkedSetOf() }
+                    list.forEach { if (it.isNotBlank()) bucket.add(it.trim()) }
+                }
+                cfg.fillers.forEach { if (it.isNotBlank()) mergedFillers.add(it.trim()) }
+                cfg.correctionTriggers.forEach { if (it.isNotBlank()) mergedTriggers.add(it.trim()) }
+            }
+            return CommandConfig(
+                languageCode = languageCode,
+                languageName = languageName,
+                nativeName = nativeName,
+                commands = mergedCommands.mapValues { it.value.toList() },
+                fillers = mergedFillers.toList(),
+                correctionTriggers = mergedTriggers.toList()
+            )
+        }
     }
 }

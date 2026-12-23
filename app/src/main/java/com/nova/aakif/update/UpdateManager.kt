@@ -130,6 +130,11 @@ class UpdateManager(
         get() = BuildConfig.GITHUB_REPOSITORY.trim()
 
     suspend fun checkAndInstallIfNewer(manualCheck: Boolean = false): UpdateUiState = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEBUG) {
+            val msg = "In-app updates are disabled in debug/test builds."
+            _state.value = UpdateUiState.Unavailable(msg)
+            return@withContext _state.value
+        }
         val repo = configuredRepo
         if (!UpdateSecurityUtils.isValidRepoSlug(repo)) {
             val msg = "No GitHub repository configured in this build. Set up GitHub Actions release builds to enable auto updates."

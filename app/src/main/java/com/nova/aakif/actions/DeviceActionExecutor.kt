@@ -436,7 +436,8 @@ class DeviceActionExecutor(
                     .firstOrNull()?.first
             if (byPkg != null) return@withContext launchApp(byPkg)
         }
-        val matches = TransliterationMatcher.findBestMatches(query, apps, { it.label }, threshold = 0.56)
+        val normalizedQuery = com.nova.aakif.voice.MultilingualScriptHelper.resolveCrossScriptAppAlias(query) ?: query
+        val matches = TransliterationMatcher.findBestMatches(normalizedQuery, apps, { it.label }, threshold = 0.56)
         if (matches.isEmpty()) {
             return@withContext ExecutionOutcome(false, "Could not find an app matching \"$query\".")
         }

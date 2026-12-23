@@ -604,10 +604,13 @@ fun SettingsScreen(
                         Text("In-App Updates", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        text = if (configuredRepo.isNotBlank()) {
-                            "Installed: v${BuildConfig.VERSION_NAME} • Source: $configuredRepo (signature verified before install)."
-                        } else {
-                            "Installed: v${BuildConfig.VERSION_NAME} • GitHub repository not set in this build. Push via GitHub Actions to enable updates."
+                        text = when {
+                            BuildConfig.DEBUG ->
+                                "Installed: v${BuildConfig.VERSION_NAME} (Debug/Test build) • In-app updater is disabled in debug builds."
+                            configuredRepo.isNotBlank() ->
+                                "Installed: v${BuildConfig.VERSION_NAME} • Source: $configuredRepo (signature verified before install)."
+                            else ->
+                                "Installed: v${BuildConfig.VERSION_NAME} • GitHub repository not set in this build. Push via GitHub Actions to enable updates."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -619,8 +622,9 @@ fun SettingsScreen(
                     ) {
                         Text("Auto update (daily check)", style = MaterialTheme.typography.bodyLarge)
                         Switch(
-                            checked = settings.autoUpdateEnabled,
+                            checked = if (BuildConfig.DEBUG) false else settings.autoUpdateEnabled,
                             onCheckedChange = onToggleAutoUpdate,
+                            enabled = !BuildConfig.DEBUG,
                             modifier = Modifier.testTag("switch_auto_update")
                         )
                     }
@@ -663,10 +667,10 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = onCheckUpdatesNow,
-                        enabled = updateState !is UpdateUiState.Checking && updateState !is UpdateUiState.Downloading,
+                        enabled = !BuildConfig.DEBUG && updateState !is UpdateUiState.Checking && updateState !is UpdateUiState.Downloading,
                         modifier = Modifier.testTag("check_updates_button")
                     ) {
-                        Text("Check now")
+                        Text(if (BuildConfig.DEBUG) "Disabled in debug build" else "Check now")
                     }
                 }
             }

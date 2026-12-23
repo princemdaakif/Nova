@@ -251,132 +251,188 @@ object CommandParser {
     }
 
     fun extractNumber(text: String): Int? {
-        val digitMatch = Regex("\\d+").find(text)
+        val norm = MultilingualScriptHelper.normalizeText(text)
+        val digitMatch = Regex("\\d+").find(norm)
         if (digitMatch != null) return digitMatch.value.toIntOrNull()
 
         val wordNumbers = mapOf(
             "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5,
             "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10,
             "eleven" to 11, "twelve" to 12, "first" to 1, "second" to 2, "third" to 3,
+            "ek" to 1, "teen" to 3, "tin" to 3, "char" to 4, "chaar" to 4,
+            "paanch" to 5, "panch" to 5, "chhe" to 6, "che" to 6,
+            "saat" to 7, "sat" to 7, "aath" to 8, "nau" to 9, "das" to 10,
             "एक" to 1, "दो" to 2, "तीन" to 3, "चार" to 4, "पांच" to 5, "पाँच" to 5,
             "छह" to 6, "सात" to 7, "आठ" to 8, "नौ" to 9, "दस" to 10,
+            "ایک" to 1, "دو" to 2, "تین" to 3, "چار" to 4, "پانچ" to 5,
+            "چھ" to 6, "سات" to 7, "آٹھ" to 8, "نو" to 9, "دس" to 10,
             "ஒன்று" to 1, "இரண்டு" to 2, "மூன்று" to 3, "நான்கு" to 4, "ஐந்து" to 5,
             "এক" to 1, "দুই" to 2, "তিন" to 3, "চার" to 4, "পাঁচ" to 5
         )
-        val lower = text.lowercase()
-        for ((word, value) in wordNumbers) {
-            if (lower.split(Regex("\\s+")).contains(word)) return value
+        val tokens = norm.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        // Only treat "do" as 2 when standalone or explicitly paired with "number"/"option"/"tap"
+        if (tokens.size == 1 && tokens.first() == "do") return 2
+        if (tokens.size == 2 && tokens[0] in setOf("number", "option", "tap") && tokens[1] == "do") return 2
+        for (tok in tokens) {
+            wordNumbers[tok]?.let { return it }
         }
         return null
     }
 
     fun isMultilingualConfirmYes(text: String): Boolean {
-        val norm = text.lowercase().trim().trim('.', ',', '!', '?', '।', '۔')
+        val norm = MultilingualScriptHelper.normalizeText(text)
+            .lowercase().trim().trim('.', ',', '!', '?')
         val yesWords = setOf(
             "yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "send", "go ahead",
-            "haan", "han", "ha", "haa", "ji", "ji haan", "bhej", "bhej do", "bhej dal",
-            "bhaj dal", "kar do", "kardo", "bhejo", "हाँ", "हां", "जी", "भेज", "भेज दो",
-            "ہاں", "جی", "بھیج", "بھیج دو", "ٹھیک ہے"
+            "haan", "han", "ha", "haa", "ji", "ji haan", "ji bilkul", "bilkul",
+            "theek hai", "thik hai", "theek", "thik",
+            "bhej", "bhej do", "bhejdo", "bhej de", "bhejde", "bhej dal", "bhejdaal",
+            "bhaj dal", "bhaj do", "kar do", "kardo", "kar dal", "kardal", "bhejo",
+            "haan bhej", "han bhej", "haan bhej do", "haan kar do",
+            "हाँ", "हां", "जी", "जी हाँ", "ठीक है", "भेज", "भेज दो", "भेज डाल", "कर दो",
+            "ہاں", "جی", "جی ہاں", "ٹھیک ہے", "بالکل", "بھیج", "بھیج دو", "بھیج ڈال", "کر دو"
         )
         return norm in yesWords || yesWords.any { w -> w.length >= 4 && norm.startsWith("$w ") }
     }
 
     fun isMultilingualConfirmNo(text: String): Boolean {
-        val norm = text.lowercase().trim().trim('.', ',', '!', '?', '।', '۔')
+        val norm = MultilingualScriptHelper.normalizeText(text)
+            .lowercase().trim().trim('.', ',', '!', '?')
         val noWords = setOf(
             "no", "nope", "cancel", "stop", "don't", "dont", "abort", "never mind",
-            "nahi", "na", "mat", "mat bhej", "ruko", "rehne do", "nahin", "chodo",
-            "नहीं", "ना", "मत", "रुको", "कैंसल", "نہیں", "مت", "رکو"
+            "nahi", "na", "mat", "mat bhej", "mat bhejo", "ruko", "rehne do", "nahin",
+            "chodo", "chhod do", "chhodo", "nahi chahiye", "band karo",
+            "नहीं", "ना", "मत", "मत भेजो", "रुको", "कैंसल", "छोड़ दो", "रहने दो",
+            "نہیں", "نا", "مت", "مت بھیجو", "رکو", "کینسل", "چھوڑ دو", "رہنے دو"
         )
         return norm in noWords || noWords.any { w -> w.length >= 4 && norm.startsWith("$w ") }
     }
 
     private fun parseSystemSettingIntent(rawText: String): NovaIntent? {
-        val lower = rawText.lowercase().trim()
+        val lower = MultilingualScriptHelper.normalizeText(rawText).lowercase().trim()
 
-        // "open <setting> settings"
+        // "open <setting> settings" / "<setting> settings kholo" / Urdu "سیٹنگز کھولو"
         val openSettingRegex = Regex("^(?:open|show|go to)\\s+(.+?)\\s+settings?$")
         openSettingRegex.find(lower)?.let { m ->
             val target = m.groupValues[1].trim()
             if (target.isNotEmpty()) return NovaIntent.OpenSettingPage(target)
         }
-        if (lower == "open settings" || lower == "settings" || lower == "सेटिंग्स खोलो") {
+        val openSettingSov = Regex("^(.+?)\\s+(?:settings?|सेटिंग्स|سیٹنگز)\\s+(?:kholo|khol|kholko|open\\s+karo|open|खोलो|खोल|کھولو|کھول)$")
+        openSettingSov.find(lower)?.let { m ->
+            val target = m.groupValues[1].trim()
+            if (target.isNotEmpty()) return NovaIntent.OpenSettingPage(target)
+        }
+        if (lower == "open settings" || lower == "settings" || lower == "settings kholo" ||
+            lower == "सेटिंग्स खोलो" || lower == "سیٹنگز کھولو" || lower == "سیٹنگز"
+        ) {
             return NovaIntent.OpenSettingPage("settings")
         }
 
-        // Brightness
-        if (lower.contains("brightness") || lower.contains("ब्राइटनेस") || lower.contains("रोशनी")) {
+        val isOffWord = Regex("\\b(off|disable|disconnect|stop|band)\\b").containsMatchIn(lower) ||
+            lower.contains("बंद") || lower.contains("بند")
+        val isOnWord = Regex("\\b(on|enable|connect|start|chalu)\\b").containsMatchIn(lower) ||
+            lower.contains("चालू") || lower.contains("ऑन") || lower.contains("چالو") || lower.contains("آن")
+        val isDownWord = lower.contains("down") || lower.contains("decrease") || lower.contains("lower") ||
+            lower.contains("dim") || lower.contains("kam") || lower.contains("कम") || lower.contains("کم")
+        val isUpWord = lower.contains("up") || lower.contains("increase") || lower.contains("higher") ||
+            lower.contains("zyada") || lower.contains("badhao") || lower.contains("बढ़ाओ") ||
+            lower.contains("ज्यादा") || lower.contains("زیادہ") || lower.contains("بڑھاؤ")
+
+        // Brightness (EN / Roman HI-UR-Dakhni / Devanagari / Urdu script)
+        if (lower.contains("brightness") || lower.contains("roshni") ||
+            lower.contains("ब्राइटनेस") || lower.contains("रोशनी") ||
+            lower.contains("روشنی") || lower.contains("برائٹنس")
+        ) {
             val pct = extractNumber(lower)
             return when {
-                pct != null -> NovaIntent.SetBrightnessPercent(pct)
+                pct != null -> NovaIntent.SetBrightnessPercent(pct.coerceIn(1, 100))
                 lower.contains("max") || lower.contains("full") || lower.contains("100") -> NovaIntent.SetBrightnessPercent(100)
                 lower.contains("min") || lower.contains("low") -> NovaIntent.SetBrightnessPercent(15)
-                lower.contains("up") || lower.contains("increase") || lower.contains("higher") || lower.contains("बढ़ाओ") ->
-                    NovaIntent.AdjustBrightness(up = true)
-                lower.contains("down") || lower.contains("decrease") || lower.contains("lower") || lower.contains("कम") ->
-                    NovaIntent.AdjustBrightness(up = false)
+                isUpWord -> NovaIntent.AdjustBrightness(up = true)
+                isDownWord -> NovaIntent.AdjustBrightness(up = false)
                 else -> NovaIntent.OpenSettingPage("display")
             }
         }
 
-        // Volume percent
-        if (lower.contains("volume") || lower.contains("वॉल्यूम")) {
+        // Volume percent / relative (EN / Roman HI-UR-Dakhni / Devanagari / Urdu script)
+        if (lower.contains("volume") || lower.contains("awaaz") || lower.contains("awaz") ||
+            lower.contains("वॉल्यूम") || lower.contains("आवाज़") || lower.contains("आवाज") ||
+            lower.contains("والیوم") || lower.contains("آواز")
+        ) {
             extractNumber(lower)?.let { pct ->
                 return NovaIntent.SetVolumePercent(pct.coerceIn(0, 100))
             }
+            if (lower.contains("mute") || lower.contains("band") || lower.contains("बंद") || lower.contains("بند")) {
+                return NovaIntent.AdjustVolume(VolumeDirection.MUTE)
+            }
+            if (isUpWord) return NovaIntent.AdjustVolume(VolumeDirection.UP)
+            if (isDownWord) return NovaIntent.AdjustVolume(VolumeDirection.DOWN)
         }
 
         // Ringer / Silent / Vibrate / DND
-        if (lower.contains("do not disturb") || lower.contains("dnd")) {
-            val off = lower.contains("off") || lower.contains("disable") || lower.contains("बंद")
-            return NovaIntent.SetRingerMode(if (off) RingerTarget.DND_OFF else RingerTarget.DND_ON)
+        if (lower.contains("do not disturb") || lower.contains("dnd") || lower.contains("ڈی این ڈی")) {
+            return NovaIntent.SetRingerMode(if (isOffWord) RingerTarget.DND_OFF else RingerTarget.DND_ON)
         }
-        if (lower.contains("vibrate mode") || lower == "vibrate" || lower.contains("ringer vibrate") || lower.contains("वाइब्रेट")) {
+        if (lower.contains("vibrate mode") || lower == "vibrate" || lower.contains("ringer vibrate") ||
+            lower.contains("vibrate kar") || lower.contains("वाइब्रेट") || lower.contains("وائبریٹ")
+        ) {
             return NovaIntent.SetRingerMode(RingerTarget.VIBRATE)
         }
-        if (lower.contains("silent mode") || lower.contains("ringer silent") || lower.contains("साइलेंट")) {
+        if (lower.contains("silent mode") || lower.contains("ringer silent") || lower.contains("silent kar") ||
+            lower.contains("khamosh") || lower.contains("साइलेंट") || lower.contains("سائلنٹ") || lower.contains("خاموش")
+        ) {
             return NovaIntent.SetRingerMode(RingerTarget.SILENT)
         }
-        if (lower.contains("ring mode") || lower.contains("normal mode") || lower.contains("unmute ringer") || lower.contains("sound on")) {
+        if (lower.contains("ring mode") || lower.contains("normal mode") || lower.contains("unmute ringer") ||
+            lower.contains("sound on") || lower.contains("नॉर्मल मोड") || lower.contains("نارمل موڈ")
+        ) {
             return NovaIntent.SetRingerMode(RingerTarget.NORMAL)
         }
 
         // Screen timeout
-        if (lower.contains("screen timeout") || lower.contains("sleep timeout") || lower.contains("स्क्रीन टाइमआउट")) {
+        if (lower.contains("screen timeout") || lower.contains("sleep timeout") ||
+            lower.contains("स्क्रीन टाइमआउट") || lower.contains("اسکرین ٹائم آؤٹ")
+        ) {
             val n = extractNumber(lower)
             if (n != null) {
-                val seconds = if (lower.contains("min") || lower.contains("मिनट")) n * 60 else n
+                val seconds = if (lower.contains("min") || lower.contains("मिनट") || lower.contains("منٹ")) n * 60 else n
                 return NovaIntent.SetScreenTimeout(seconds)
             }
             return NovaIntent.OpenSettingPage("display")
         }
 
         // Auto-rotate
-        if (lower.contains("auto rotate") || lower.contains("auto-rotate") || lower.contains("rotation")) {
-            val enable = !(lower.contains("off") || lower.contains("disable") || lower.contains("lock") || lower.contains("बंद"))
+        if (lower.contains("auto rotate") || lower.contains("auto-rotate") || lower.contains("rotation") ||
+            lower.contains("रोटेशन") || lower.contains("روٹیشن")
+        ) {
+            val enable = !(isOffWord || lower.contains("lock"))
             return NovaIntent.SetAutoRotate(enable)
         }
 
-        // Connectivity / Panel toggles
+        // Connectivity / Panel toggles (EN / Roman HI-UR-Dakhni / Devanagari / Urdu script)
         val enableWord = when {
-            Regex("\\b(off|disable|disconnect|stop)\\b").containsMatchIn(lower) || lower.contains("बंद") -> false
-            Regex("\\b(on|enable|connect|start)\\b").containsMatchIn(lower) ||
-                lower.contains("चालू") || lower.contains("ऑन") -> true
+            isOffWord -> false
+            isOnWord -> true
             else -> null
         }
         if (enableWord != null) {
             when {
-                lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("वाईफाई") || lower.contains("वाई-फाई") ->
+                lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("वाईफाई") ||
+                    lower.contains("वाई-फाई") || lower.contains("وائی فائی") || lower.contains("وائیفائی") ->
                     return NovaIntent.ToggleSystemSetting(SettingToggleTarget.WIFI, enableWord)
-                lower.contains("bluetooth") || lower.contains("ब्लूटूथ") ->
+                lower.contains("bluetooth") || lower.contains("ब्लूटूथ") || lower.contains("بلیو ٹوتھ") ||
+                    lower.contains("بلوٹوتھ") ->
                     return NovaIntent.ToggleSystemSetting(SettingToggleTarget.BLUETOOTH, enableWord)
-                lower.contains("mobile data") || lower.contains("cellular") || lower.contains("मोबाइल डेटा") ->
+                lower.contains("mobile data") || lower.contains("cellular") || lower.contains("data") ||
+                    lower.contains("मोबाइल डेटा") || lower.contains("موبائل ڈیٹا") ->
                     return NovaIntent.ToggleSystemSetting(SettingToggleTarget.MOBILE_DATA, enableWord)
-                lower.contains("hotspot") || lower.contains("हॉटस्पॉट") ->
+                lower.contains("hotspot") || lower.contains("हॉटस्पॉट") || lower.contains("ہاٹ سپاٹ") ->
                     return NovaIntent.ToggleSystemSetting(SettingToggleTarget.HOTSPOT, enableWord)
-                lower.contains("location") || lower.contains("gps") || lower.contains("लोकेशन") ->
+                lower.contains("location") || lower.contains("gps") || lower.contains("लोकेशन") ||
+                    lower.contains("لوکیشن") ->
                     return NovaIntent.ToggleSystemSetting(SettingToggleTarget.LOCATION, enableWord)
-                lower.contains("airplane") || lower.contains("aeroplane") || lower.contains("flight mode") || lower.contains("एयरप्लेन") ->
+                lower.contains("airplane") || lower.contains("aeroplane") || lower.contains("flight mode") ||
+                    lower.contains("एयरप्लेन") || lower.contains("ایئر پلین") || lower.contains("فلائٹ موڈ") ->
                     return NovaIntent.ToggleSystemSetting(SettingToggleTarget.AIRPLANE_MODE, enableWord)
             }
         }

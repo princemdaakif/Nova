@@ -14,8 +14,9 @@ object TransliterationMatcher {
 
     fun toPhoneticLatin(input: String): String {
         if (input.isBlank()) return ""
-        val sb = StringBuilder(input.length * 2)
-        for (ch in input.lowercase()) {
+        val normalized = MultilingualScriptHelper.normalizeText(input).lowercase()
+        val sb = StringBuilder(normalized.length * 2)
+        for (ch in normalized) {
             when {
                 ch in 'a'..'z' || ch in '0'..'9' -> sb.append(ch)
                 ch == ' ' || ch == '-' || ch == '_' -> sb.append(' ')
@@ -41,6 +42,11 @@ object TransliterationMatcher {
             .replace("chh", "ch")
             .replace("jh", "j")
             .replace("sh", "s")
+            .replace("ck", "k")
+            .replace("ae", "e")
+            .replace("ai", "e")
+            .replace("au", "o")
+            .replace("ei", "i")
             .replace("v", "w")
             .replace("q", "k")
             .replace("z", "j")
@@ -52,9 +58,11 @@ object TransliterationMatcher {
 
     fun scoreMatch(query: String, candidate: String): Double {
         if (query.isBlank() || candidate.isBlank()) return 0.0
-        val qRaw = query.trim().lowercase()
-        val cRaw = candidate.trim().lowercase()
+        val qRaw = MultilingualScriptHelper.normalizeText(query).lowercase()
+        val cRaw = MultilingualScriptHelper.normalizeText(candidate).lowercase()
         if (qRaw == cRaw) return 1.0
+        val qAlias = MultilingualScriptHelper.resolveCrossScriptAppAlias(qRaw)?.lowercase()
+        if (qAlias != null && (qAlias == cRaw || cRaw.contains(qAlias))) return 0.99
         if (cRaw.contains(qRaw) || qRaw.contains(cRaw)) {
             val ratio = min(qRaw.length, cRaw.length).toDouble() / max(qRaw.length, cRaw.length).toDouble()
             return 0.85 + 0.14 * ratio

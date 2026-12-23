@@ -280,14 +280,22 @@ class NovaVoiceService : Service() {
                         var finalInlineText = inlineCommand
                         var engineLabel = "Vosk Inline + Wake"
                         val activeLang = settings.activeSpeechLanguage
-                        if (activeLang != "en" && tailOnlyAudio.size >= 3200) {
+                        val hasMixedModel = app.languagePackRepository.pickBestInstalledMixedVariant(settings.mixedAsrVariant) != null
+                        val promoteToMixed = activeLang == "en" && hasMixedModel &&
+                            MultilingualScriptHelper.looksLikeIndicOrDakhniRoman(inlineCommand)
+                        val reTranscribeLang = when {
+                            promoteToMixed -> com.nova.aakif.data.model.MIXED_LANGUAGE_CODE
+                            activeLang != "en" -> activeLang
+                            else -> null
+                        }
+                        if (reTranscribeLang != null && tailOnlyAudio.size >= 3200) {
                             app.sherpaEngine.setPreferredMixedVariant(settings.mixedAsrVariant)
-                            val res = app.sherpaEngine.transcribeSamples(tailOnlyAudio, 16000, activeLang)
+                            val res = app.sherpaEngine.transcribeSamples(tailOnlyAudio, 16000, reTranscribeLang)
                             val better = res.getOrNull()?.trim().orEmpty()
-                            if (better.isNotBlank()) {
+                            if (better.isNotBlank() && !MultilingualScriptHelper.isLikelyBlankOrJunk(better)) {
                                 val (_, stripped) = ContinuousSessionHelper.extractWakeAndCommand(better, settings.wakeWord)
                                 finalInlineText = stripped.ifBlank { better }
-                                engineLabel = if (activeLang == com.nova.aakif.data.model.MIXED_LANGUAGE_CODE) {
+                                engineLabel = if (reTranscribeLang == com.nova.aakif.data.model.MIXED_LANGUAGE_CODE) {
                                     "Whisper Inline + Wake"
                                 } else {
                                     "IndicConformer Inline + Wake"
@@ -296,7 +304,7 @@ class NovaVoiceService : Service() {
                         }
                         app.voiceCoordinator.processUtterance(
                             rawUtterance = finalInlineText,
-                            languageCode = activeLang,
+                            languageCode = reTranscribeLang ?: activeLang,
                             engineUsed = engineLabel
                         )
                     } else {

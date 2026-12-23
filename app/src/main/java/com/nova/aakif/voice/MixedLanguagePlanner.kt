@@ -26,45 +26,62 @@ data class PlannerContext(
 object MixedLanguagePlanner {
 
     private val pronounContacts = setOf(
-        "uska", "usko", "uski", "unse", "unka", "unki", "unko", "usse", "us",
+        "uska", "usko", "usku", "uski", "unse", "unka", "unki", "unko", "unku", "usse", "us", "inhe", "unhe",
         "him", "her", "them", "that contact", "last contact", "same person",
-        "उसका", "उसको", "उनको", "اسکا", "اسکو"
+        "उसका", "उसको", "उसकी", "उनका", "उनको", "उनसे",
+        "اسکا", "اسکو", "اسکی", "اس کا", "اس کو", "اس کی", "انکا", "انکو", "ان کا", "ان کو"
     )
 
     private val pronounApps = setOf(
-        "it", "that", "wo", "woh", "same app", "that app", "this app", "वो", "وہ"
+        "it", "that", "this", "wo", "woh", "ye", "yeh", "same app", "that app", "this app", "wo app", "woh app",
+        "वो", "यह", "وہ", "یہ"
     )
 
-    private val openVerbs = setOf(
-        "open", "kholko", "kholke", "kholkar", "khol", "kholo", "chalu", "start", "launch",
-        "खोल", "खोलो", "खोलकर", "खोलको", "کھول", "کھولو"
+    private val openVerbs = listOf(
+        "open kardo", "open karo", "open kar", "open kro", "open kr", "open",
+        "khol do", "kholdo", "khol de", "kholde", "kholko", "kholke", "kholkar", "kholo", "khol",
+        "chalu karo", "chalu kar", "chalu", "start", "launch",
+        "खोल दो", "खोल दे", "खोलको", "खोलकर", "खोलो", "खोल", "ओपन करो", "ओपन",
+        "کھول دو", "کھول دے", "کھول کر", "کھولو", "کھول", "اوپن کرو", "اوپن"
     )
 
     private val sendVerbs = listOf(
-        "bhej dal", "bhaj dal", "bhej do", "bhaj do", "send karo", "send kar",
-        "bhejo", "bhej", "bhaj", "send", "भेज डाल", "भेज दो", "भेजो", "भेज", "بھیج دو", "بھیج"
+        "bhej dal", "bhaj dal", "bhejdaal", "bhej dalo", "bhej do", "bhejdo", "bhaj do", "bhej de", "bhejde",
+        "send kardo", "send karo", "send kar", "send kro", "send kr",
+        "bhejo", "bhej", "bhaj", "send",
+        "भेज डाल", "भेज दो", "भेज दे", "भेजो", "भेज", "सेंड करो",
+        "بھیج ڈال", "بھیج دو", "بھیج دے", "بھیجو", "بھیج", "سینڈ کرو"
     )
 
     private val callVerbs = listOf(
-        "call karo", "call kar", "phone lagao", "phone karo", "call lagao",
-        "call", "dial", "ring", "कॉल करो", "कॉल", "کال کرو", "کال"
+        "call kardo", "call karo", "call kar", "call lagao", "call laga", "call lagado",
+        "phone lagao", "phone laga", "phone karo", "phone kar", "phone milao",
+        "ring karo", "dial karo", "call", "dial", "ring",
+        "कॉल करो", "कॉल लगाओ", "कॉल", "फोन करो", "फोन लगाओ",
+        "کال کرو", "کال لگاؤ", "کال", "فون کرو", "فون لگاؤ", "ڈائل کرو"
     )
 
     private val searchVerbs = listOf(
-        "search karo", "search kar", "dhundho", "dhoondo", "find karo", "search", "find",
-        "सर्च करो", "सर्च", "खोजो", "سرچ کرو", "سرچ"
+        "search karo", "search kar", "dhundho", "dhoondo", "dhoond", "find karo", "search", "find",
+        "सर्च करो", "सर्च", "खोजो", "ढूंढो",
+        "سرچ کرو", "سرچ", "تلاش کرو"
     )
 
     private val playVerbs = listOf(
-        "lagao", "laga do", "laga", "chala do", "chalao", "bajao", "play karo", "play",
-        "लगाओ", "चलाओ", "प्ले", "لگاؤ", "چلاؤ"
+        "lagao", "laga do", "lagado", "laga", "chala do", "chalado", "chalao", "bajao", "play karo", "play",
+        "लगाओ", "लगा दो", "चलाओ", "चला दो", "बजाओ", "प्ले",
+        "لگاؤ", "لگا دو", "چلاؤ", "چلا دو", "پلے"
     )
 
     private val readMessageSignals = listOf(
-        "kya message aaya", "kya msg aaya", "latest message", "new message", "last message",
-        "read message", "read messages", "message padho", "message padh", "message dekho",
-        "message open", "latest one open", "msg aaya", "message aaya", "messages",
-        "क्या मैसेज आया", "मैसेज पढ़ो", "پیغام پڑھو"
+        "kya message aaya", "kya msg aaya", "kya paigham aaya", "kya paighaam aaya",
+        "latest message", "new message", "last message", "naya message", "aakhri message",
+        "read message", "read messages", "message padho", "message padh", "message sunao",
+        "message dekho", "message open", "latest one open", "msg aaya", "message aaya",
+        "msg padho", "paigham padho", "paigham sunao", "messages",
+        "क्या मैसेज आया", "मैसेज पढ़ो", "मैसेज सुनाओ", "मैसेज दिखाओ", "मैसेज खोलो",
+        "کیا میسج آیا", "کیا پیغام آیا", "میسج پڑھو", "میسج دکھاؤ", "میسج کھولو",
+        "پیغام پڑھو", "پیغام سناؤ", "آخری پیغام", "نیا پیغام"
     )
 
     /**
@@ -144,22 +161,45 @@ object MixedLanguagePlanner {
 
     /**
      * Splits compound utterances on natural connectors across English, Hindi, Urdu, and Dakhni,
-     * including "<app> kholko/kholke <next clause>" patterns.
+     * including "<app> kholko/kholke <next clause>" patterns, while preserving connectors
+     * inside dictated message payloads (e.g. "reply mein chai aur biscuit bhej dal").
      */
     fun splitIntoClauses(input: String): List<String> {
-        // Normalize trailing "kholke"/"kholkar"/"kholko" mid-sentence into a clause separator while keeping "open"
-        var s = input.trim()
+        var s = MultilingualScriptHelper.normalizeText(input).trim()
+        if (s.isEmpty()) return emptyList()
+
+        // Normalize mid-sentence participial open verbs ("kholko"/"kholke"/"kholkar") into a step break
         s = s.replace(
-            Regex("\\b(kholko|kholke|kholkar|खोलको|खोलकर)\\b(?=\\s+\\S)", RegexOption.IGNORE_CASE),
+            Regex("(?<!\\S)(kholko|kholke|kholkar|खोलको|खोलकर|کھول\\s+کر)(?=\\s+\\S)", RegexOption.IGNORE_CASE),
             "khol ;;"
         )
-        // Split on explicit step connectors
+
+        // Protect connectors inside dictated reply/type/note payloads by temporarily replacing them
+        val protectedToken = "\uE000"
+        val payloadRegex = Regex(
+            "(?i)(reply\\s+(?:mein|me|mai|with|saying)|jawab\\s+(?:mein|me)|جواب\\s+میں|जवाब\\s+में|रिप्लाई\\s+में|likho|likh\\s+do|type\\s+karo|type|note\\s+likho|save\\s+note|لکھو|लिखो)\\s+(.+?)(?=(?:\\s+(?:bhej\\s+dal|bhaj\\s+dal|bhej\\s+do|bhejdo|bhej\\s+de|send\\s+karo|send\\s+kar|bhejo|bhej|send|بھیج\\s+ڈال|بھیج\\s+دو|भेज\\s+डाल|भेज\\s+दो)\\s+(?:aur|and|then|phir|fir|uske\\s+baad|और|फिर|اور|پھر))|$)",
+        )
+        val masked = payloadRegex.replace(s) { m ->
+            val head = m.groupValues[1]
+            val body = m.groupValues[2]
+                .replace(Regex("(?i)\\s+(aur|and|then|phir|fir|phr|uske\\s+baad|iske\\s+baad|after\\s+that|और|फिर|اور|پھر)\\s+")) { conn ->
+                    "${protectedToken}W_${conn.groupValues[1]}${protectedToken}"
+                }
+                .replace(",", "${protectedToken}C${protectedToken}")
+            "$head $body"
+        }
+
         val connectorRegex = Regex(
-            "(?:\\s*;;\\s*|\\s*,\\s*|\\s+(?:aur|and|then|phir|fir|uske\\s+baad|iske\\s+baad|after\\s+that|और|फिर|اور|پھر)\\s+)",
+            "(?:\\s*;;\\s*|\\s*;\\s*|\\s*,\\s*|\\s+(?:aur\\s+phir|aur\\s+fir|aur|and|then|phir|fir|phr|baad\\s+mein|uske\\s+baad|iske\\s+baad|after\\s+that|और\\s+फिर|उसके\\s+बाद|इसके\\s+बाद|और|फिर|اور\\s+پھر|اس\\s+کے\\s+بعد|اور|پھر)\\s+)",
             RegexOption.IGNORE_CASE
         )
-        return s.split(connectorRegex)
-            .map { it.trim() }
+        return masked.split(connectorRegex)
+            .map { seg ->
+                seg.replace("${protectedToken}C${protectedToken}", ",")
+                    .replace(Regex("${protectedToken}W_([^${protectedToken}]+)${protectedToken}")) { " ${it.groupValues[1]} " }
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }
             .filter { it.isNotEmpty() }
     }
 
@@ -176,18 +216,28 @@ object MixedLanguagePlanner {
         val out = mutableListOf<PlannedStep>()
 
         // 1. Handle "<app> khol ... <remaining>" when a single clause contains an app open plus another command
-        val kholMidMatch = Regex("^(.+?)\\s+(?:khol|kholko|kholke|open\\s+karo|open\\s+kar|open|खोलो|खोल|کھول)\\s+(.+)$", RegexOption.IGNORE_CASE)
-            .find(raw)
+        val trailingParticles = setOf("do", "de", "karo", "kar", "dal", "daal", "دو", "دے", "کرو", "दो", "दे", "करो")
+        val kholMidMatch = Regex(
+            "^(.+?)\\s+(?:khol\\s+do|kholdo|khol\\s+de|kholko|kholke|kholkar|kholo|khol|open\\s+kardo|open\\s+karo|open\\s+kar|open|खोल\\s+दो|खोल\\s+दे|खोलो|खोल|کھول\\s+دو|کھول\\s+کر|کھولو|کھول)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(raw)
         if (kholMidMatch != null) {
             val left = kholMidMatch.groupValues[1].trim()
             val right = kholMidMatch.groupValues[2].trim()
             val leftTokens = left.split(Regex("\\s+")).size
+            val rightIsOnlyParticle = right.lowercase() in trailingParticles
             val looksLikeMessageOpen = readMessageSignals.any { lower.contains(it) } ||
                 left.contains("latest", ignoreCase = true) ||
                 left.contains("last", ignoreCase = true) ||
                 left.contains("one", ignoreCase = true) ||
-                left.contains("message", ignoreCase = true)
-            if (leftTokens in 1..2 && !looksLikeMessageOpen && !left.equals("usko", true) && !left.equals("uska", true)) {
+                left.contains("message", ignoreCase = true) ||
+                left.contains("msg", ignoreCase = true) ||
+                left.contains("paigham", ignoreCase = true) ||
+                left.contains("chat", ignoreCase = true) ||
+                left.contains("پیغام", ignoreCase = true) ||
+                left.contains("میسج", ignoreCase = true) ||
+                left.contains("मैसेज", ignoreCase = true)
+            if (leftTokens in 1..2 && !rightIsOnlyParticle && !looksLikeMessageOpen && left.lowercase() !in pronounContacts) {
                 val appName = resolveAppToken(left, currentApp)
                 out.add(PlannedStep("Open $appName", NovaIntent.OpenApp(appName)))
                 out.addAll(parseClause(right, dictionary, appName, currentContact, activeConfig, englishConfig))
@@ -195,9 +245,9 @@ object MixedLanguagePlanner {
             }
         }
 
-        // 1b. Handle "<contact> ka/ki/ke chat kholo / open chat"
+        // 1b. Handle "<contact> ka/ki/ke/k chat kholo / open chat"
         val chatOpenMatch = Regex(
-            "^(.+?)\\s+(?:ka|ki|ke|का|की|के|کا|کی|کے)?\\s*(?:chat|चैट|چیٹ)\\s+(?:kholo|khol|kholko|open\\s+karo|open|खोलो|खोल|کھولو|کھول)$",
+            "^(.+?)\\s+(?:ka|ki|ke|k|का|की|के|کا|کی|کے)?\\s*(?:chat|चैट|چیٹ)\\s+(?:kholo|khol\\s+do|kholdo|khol|kholko|open\\s+karo|open|खोलो|खोल|کھولو|کھول)$",
             RegexOption.IGNORE_CASE
         ).find(raw)
         if (chatOpenMatch != null) {
@@ -208,8 +258,8 @@ object MixedLanguagePlanner {
             }
         }
 
-        // 1c. Handle Hindi/Dakhni scroll: "neeche scroll karo", "upar scroll karo", "scroll neeche"
-        if (lower.contains("scroll") || lower.contains("स्क्रॉल") || lower.contains("سکرول")) {
+        // 1c. Handle Hindi/Urdu/Dakhni scroll: "neeche scroll karo", "upar scroll karo", "scroll neeche"
+        if (lower.contains("scroll") || lower.contains("स्क्रॉल") || lower.contains("سکرول") || lower.contains("اسکرول")) {
             val isDown = lower.contains("neeche") || lower.contains("niche") || lower.contains("down") ||
                 lower.contains("नीचे") || lower.contains("نیچے")
             val isUp = lower.contains("upar") || lower.contains("up") || lower.contains("ऊपर") || lower.contains("اوپر")
@@ -218,14 +268,14 @@ object MixedLanguagePlanner {
         }
 
         // 1d. Handle "likho <text>" / "<text> likho" / "type <text>"
-        val likhoPrefix = Regex("^(?:likho|likh\\s+do|likh|type\\s+karo|type|लिखो|लिख|لکھو)\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw)
+        val likhoPrefix = Regex("^(?:likho|likh\\s+do|likhdo|likh\\s+de|likh|type\\s+karo|type\\s+kar|type|लिखो|लिख\\s+दो|लिख|टाइप\\s+करो|لکھو|لکھ\\s+دو|لکھ|ٹائپ\\s+کرو)\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw)
         if (likhoPrefix != null) {
             val textBody = likhoPrefix.groupValues[1].trim()
             if (textBody.isNotBlank()) {
                 return listOf(PlannedStep("Type \"$textBody\"", NovaIntent.TypeText(textBody)))
             }
         }
-        val likhoSuffix = Regex("^(.+?)\\s+(?:likho|likh\\s+do|likh|type\\s+karo|लिखो|लिख|لکھو)$", RegexOption.IGNORE_CASE).find(raw)
+        val likhoSuffix = Regex("^(.+?)\\s+(?:likho|likh\\s+do|likhdo|likh\\s+de|likh|type\\s+karo|type\\s+kar|लिखो|लिख\\s+दो|लिख|टाइप\\s+करो|لکھو|لکھ\\s+دو|لکھ|ٹائپ\\s+کرو)$", RegexOption.IGNORE_CASE).find(raw)
         if (likhoSuffix != null) {
             val textBody = likhoSuffix.groupValues[1].trim()
             if (textBody.isNotBlank()) {
@@ -281,9 +331,11 @@ object MixedLanguagePlanner {
             }
         }
 
-        // 2. Handle "<contact> ka/ki/ke kya message aaya / latest message / open chat"
+        // 2. Handle "<contact> ka/ki/ke/k kya message aaya / latest message / paigham padho"
         if (readMessageSignals.any { lower.contains(it) } ||
-            (lower.contains("message") && (lower.contains("aaya") || lower.contains("padh") || lower.contains("read") || lower.contains("latest")))
+            ((lower.contains("message") || lower.contains("msg") || lower.contains("paigham") || lower.contains("میسج") || lower.contains("پیغام") || lower.contains("मैसेज")) &&
+                (lower.contains("aaya") || lower.contains("aya") || lower.contains("padh") || lower.contains("sunao") || lower.contains("dekho") ||
+                    lower.contains("read") || lower.contains("latest") || lower.contains("آیا") || lower.contains("پڑھ") || lower.contains("आया") || lower.contains("पढ़")))
         ) {
             val contactHint = extractSubjectBeforePossessive(raw, dictionary, currentContact)
             if (contactHint.isNotBlank()) {
@@ -293,9 +345,9 @@ object MixedLanguagePlanner {
             return out
         }
 
-        // 3. Handle reply draft: "uska reply mein <text> bhej dal" / "reply <text> send"
+        // 3. Handle reply draft: "uska reply mein <text> bhej dal" / "اسکا جواب میں <text> بھیج دو"
         val replyMatch = Regex(
-            "(?:reply\\s+(?:mein|me|with|saying|to)?|jawab\\s+(?:mein|me)?)\\s+(.+)",
+            "(?:reply\\s+(?:mein|me|mai|with|saying|to)?|jawab\\s+(?:mein|me|mai)?|جواب\\s+(?:میں|دو)|जवाब\\s+(?:में|दो)|रिप्लाई\\s+(?:में|करो))\\s+(.+)",
             RegexOption.IGNORE_CASE
         ).find(raw)
         if (replyMatch != null) {
@@ -355,28 +407,38 @@ object MixedLanguagePlanner {
             }
         }
 
-        // 7. Handle brightness/volume relative adjustments: "brightness thoda kam karo"
-        if (lower.contains("brightness") || lower.contains("ब्राइटनेस") || lower.contains("रोशनी") || lower.contains("روشنی")) {
+        // 7. Handle brightness/volume relative adjustments across EN / HI / UR / Dakhni
+        if (lower.contains("brightness") || lower.contains("roshni") || lower.contains("ब्राइटनेस") ||
+            lower.contains("रोशनी") || lower.contains("روشنی") || lower.contains("برائٹنس")
+        ) {
             val num = CommandParser.extractNumber(lower)
             if (num != null) {
-                return listOf(PlannedStep("Set brightness to $num%", NovaIntent.SetBrightnessPercent(num)))
+                return listOf(PlannedStep("Set brightness to $num%", NovaIntent.SetBrightnessPercent(num.coerceIn(1, 100))))
             }
             val down = lower.contains("kam") || lower.contains("thoda kam") || lower.contains("low") ||
-                lower.contains("down") || lower.contains("decrease") || lower.contains("dim") || lower.contains("कम")
+                lower.contains("down") || lower.contains("decrease") || lower.contains("dim") ||
+                lower.contains("कम") || lower.contains("کم")
             val up = lower.contains("zyada") || lower.contains("badhao") || lower.contains("high") ||
-                lower.contains("up") || lower.contains("increase") || lower.contains("बढ़ाओ")
+                lower.contains("up") || lower.contains("increase") || lower.contains("बढ़ाओ") ||
+                lower.contains("ज्यादा") || lower.contains("زیادہ") || lower.contains("بڑھاؤ")
             if (down || up) {
                 return listOf(PlannedStep(if (down) "Decrease brightness" else "Increase brightness", NovaIntent.AdjustBrightness(up = !down)))
             }
         }
 
-        if (lower.contains("volume") || lower.contains("awaaz") || lower.contains("awaz") || lower.contains("वॉल्यूम") || lower.contains("आवाज़")) {
+        if (lower.contains("volume") || lower.contains("awaaz") || lower.contains("awaz") ||
+            lower.contains("वॉल्यूम") || lower.contains("आवाज़") || lower.contains("आवाज") ||
+            lower.contains("والیوم") || lower.contains("آواز")
+        ) {
             val num = CommandParser.extractNumber(lower)
             if (num != null) {
-                return listOf(PlannedStep("Set volume to $num%", NovaIntent.SetVolumePercent(num)))
+                return listOf(PlannedStep("Set volume to $num%", NovaIntent.SetVolumePercent(num.coerceIn(0, 100))))
             }
-            val down = lower.contains("kam") || lower.contains("down") || lower.contains("decrease") || lower.contains("कम")
-            val up = lower.contains("zyada") || lower.contains("badhao") || lower.contains("up") || lower.contains("increase") || lower.contains("बढ़ाओ")
+            val down = lower.contains("kam") || lower.contains("down") || lower.contains("decrease") ||
+                lower.contains("कम") || lower.contains("کم")
+            val up = lower.contains("zyada") || lower.contains("badhao") || lower.contains("up") ||
+                lower.contains("increase") || lower.contains("बढ़ाओ") || lower.contains("ज्यादा") ||
+                lower.contains("زیادہ") || lower.contains("بڑھاؤ")
             if (down || up) {
                 return listOf(
                     PlannedStep(
@@ -387,7 +449,7 @@ object MixedLanguagePlanner {
             }
         }
 
-        // 8. Handle "<person> ko call karo / phone lagao"
+        // 8. Handle "<person> ko/ku call karo / phone lagao"
         val callSuffix = findSuffixMatch(raw, callVerbs)
         if (callSuffix != null) {
             val target = resolveContactToken(stripTrailingPostposition(callSuffix), dictionary, currentContact)
@@ -396,10 +458,10 @@ object MixedLanguagePlanner {
             }
         }
 
-        // 9. Handle "<person> ko <msg> bhej dal / send"
+        // 9. Handle "<person> ko/ku <msg> bhej dal / send"
         val sendSuffix = findSuffixMatch(raw, sendVerbs)
         if (sendSuffix != null) {
-            val koMatch = Regex("^(.+?)\\s+(?:ko|to|को|کو)\\s+(.+)$", RegexOption.IGNORE_CASE).find(sendSuffix)
+            val koMatch = Regex("^(.+?)\\s+(?:ko|ku|to|को|کو)\\s+(.+)$", RegexOption.IGNORE_CASE).find(sendSuffix)
             if (koMatch != null) {
                 val target = resolveContactToken(koMatch.groupValues[1].trim(), dictionary, currentContact)
                 val msg = koMatch.groupValues[2].trim()
@@ -414,19 +476,18 @@ object MixedLanguagePlanner {
             }
         }
 
-        // 10. Handle "<app> khol / kholko / open karo" or "open <app>"
-        val tokens = raw.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (tokens.size >= 2) {
-            val lastTok = tokens.last().lowercase()
-            val firstTok = tokens.first().lowercase()
-            if (lastTok in openVerbs) {
-                val appRaw = tokens.dropLast(1).joinToString(" ")
-                val appName = resolveAppToken(appRaw, currentApp)
+        // 10. Handle "<app> khol / kholko / khol do / open karo / واٹس ایپ کھولو" or "open <app>"
+        val openSuffix = findSuffixMatch(raw, openVerbs)
+        if (openSuffix != null && openSuffix.isNotBlank()) {
+            val appName = resolveAppToken(openSuffix, currentApp)
+            if (appName.isNotBlank()) {
                 return listOf(PlannedStep("Open $appName", NovaIntent.OpenApp(appName)))
             }
-            if (firstTok in openVerbs) {
-                val appRaw = tokens.drop(1).joinToString(" ")
-                val appName = resolveAppToken(appRaw, currentApp)
+        }
+        val openPrefix = findPrefixMatch(raw, openVerbs)
+        if (openPrefix != null && openPrefix.isNotBlank()) {
+            val appName = resolveAppToken(openPrefix, currentApp)
+            if (appName.isNotBlank()) {
                 return listOf(PlannedStep("Open $appName", NovaIntent.OpenApp(appName)))
             }
         }
@@ -449,7 +510,7 @@ object MixedLanguagePlanner {
         currentContact: String
     ): String {
         val m = Regex(
-            "(?:^|\\s)([\\p{L}0-9]+)\\s+(?:ka|ki|ke|का|की|के|کا|کی|کے)\\b",
+            "(?:^|\\s)([\\p{L}0-9]+)\\s+(?:ka|ki|ke|k|का|की|के|کا|کی|کے)\\b",
             RegexOption.IGNORE_CASE
         ).find(text)
         val candidate = m?.groupValues?.get(1)?.trim().orEmpty()
@@ -462,8 +523,8 @@ object MixedLanguagePlanner {
         dictionary: UserDictionaryData,
         currentContact: String
     ): String {
-        val cleaned = text.replace(Regex("(?i)(last|latest|aakhri|pichli)\\s+photo"), "").trim()
-        val m = Regex("^(.+?)\\s+(?:ko|to|को|کو)\\b", RegexOption.IGNORE_CASE).find(cleaned)
+        val cleaned = text.replace(Regex("(?i)(last|latest|aakhri|pichli|آخری|پچھلی|आखिरी|पिछली)\\s+(?:photo|فوٹو|تصویر|फोटो)"), "").trim()
+        val m = Regex("^(.+?)\\s+(?:ko|ku|to|को|کو)\\b", RegexOption.IGNORE_CASE).find(cleaned)
         val raw = m?.groupValues?.get(1)?.trim().orEmpty()
         return if (raw.isNotBlank()) resolveContactToken(raw, dictionary, currentContact) else ""
     }
@@ -483,14 +544,28 @@ object MixedLanguagePlanner {
     }
 
     private fun resolveAppToken(raw: String, currentApp: String): String {
-        val cleaned = raw.trim().replace(Regex("(?i)\\b(app|ko|mein|me|please|plz)\\b$"), "").trim()
-        return if (cleaned.lowercase() in pronounApps) currentApp else cleaned
+        val trimmed = raw.trim()
+        MultilingualScriptHelper.resolveCrossScriptAppAlias(trimmed)?.let { return it }
+        val cleaned = trimmed.replace(Regex("(?i)\\s+(?:app|ko|ku|mein|me|mai|please|plz|ایپ|کو|ऐप|को)$"), "").trim()
+        if (cleaned.lowercase() in pronounApps) return currentApp
+        return MultilingualScriptHelper.resolveCrossScriptAppAlias(cleaned) ?: cleaned
     }
 
     private fun stripTrailingPostposition(text: String): String {
         return text.trim()
-            .replace(Regex("(?i)\\s+(ko|ka|ki|ke|se|par|pe|mein|me|to|for|को|का|की|के|से|کو|کا|کی|کے)$"), "")
+            .replace(Regex("(?i)\\s+(ko|ku|ka|ki|ke|k|se|par|pe|mein|me|mai|to|for|को|का|की|के|से|کو|کا|کی|کے|سے)$"), "")
             .trim()
+    }
+
+    private fun findPrefixMatch(text: String, prefixes: List<String>): String? {
+        val lower = text.lowercase().trim()
+        for (p in prefixes.sortedByDescending { it.length }) {
+            val pl = p.lowercase()
+            if (lower.startsWith("$pl ")) {
+                return text.substring(p.length).trim()
+            }
+        }
+        return null
     }
 
     private fun stripTrailingSendVerbs(text: String): String {
