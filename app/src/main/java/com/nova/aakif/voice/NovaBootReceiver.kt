@@ -48,6 +48,9 @@ class NovaBootReceiver : BroadcastReceiver() {
         val app = context.applicationContext as? NovaApplication
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                    showUpdatedNotification(context, com.nova.aakif.BuildConfig.VERSION_NAME)
+                }
                 val startOnBoot = app?.preferences?.current()?.startOnBoot ?: true
                 if (!startOnBoot) return@launch
                 if (app?.voiceCoordinator?.state?.value?.isServiceRunning == true) return@launch
@@ -112,6 +115,36 @@ class NovaBootReceiver : BroadcastReceiver() {
 
             val nm = context.getSystemService(NotificationManager::class.java)
             nm?.notify(BOOT_NOTIF_ID, notification)
+        }
+
+        private const val UPDATED_NOTIF_ID = 4203
+
+        fun showUpdatedNotification(context: Context, versionName: String) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                UPDATED_NOTIF_ID,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(context, NovaApplication.CHANNEL_BOOT_PROMPT)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Updated to version $versionName")
+                .setContentText("Nova is ready and resuming offline listening.")
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.notify(UPDATED_NOTIF_ID, notification)
         }
     }
 }

@@ -37,6 +37,10 @@ sealed interface NovaIntent {
     data class SetAutoRotate(val enable: Boolean) : NovaIntent
     data class ToggleSystemSetting(val target: SettingToggleTarget, val enable: Boolean) : NovaIntent
     data class OpenSettingPage(val query: String) : NovaIntent
+    data class OpenChatByName(val contactQuery: String) : NovaIntent
+    data class ReadLatestMessage(val contactQuery: String? = null) : NovaIntent
+    data class DraftReply(val messageText: String, val contactQuery: String? = null) : NovaIntent
+    data class ShareLatestPhoto(val contactQuery: String) : NovaIntent
     data class MediaControl(val action: MediaAction) : NovaIntent
     data object ConfirmYes : NovaIntent
     data object ConfirmNo : NovaIntent
@@ -61,10 +65,14 @@ object CommandParser {
 
         val configs = listOfNotNull(activeConfig, englishConfig).distinctBy { it.languageCode }
 
-        // 1. If awaiting confirmation, prioritize confirm_yes / confirm_no
+        // 1. If awaiting confirmation, prioritize confirm_yes / confirm_no (including Hindi/Urdu/Dakhni)
         if (awaitingConfirmation) {
-            if (matchesAnyExactOrPrefix(text, configs, "confirm_yes")) return NovaIntent.ConfirmYes
-            if (matchesAnyExactOrPrefix(text, configs, "confirm_no")) return NovaIntent.ConfirmNo
+            if (isMultilingualConfirmYes(text) || matchesAnyExactOrPrefix(text, configs, "confirm_yes")) {
+                return NovaIntent.ConfirmYes
+            }
+            if (isMultilingualConfirmNo(text) || matchesAnyExactOrPrefix(text, configs, "confirm_no")) {
+                return NovaIntent.ConfirmNo
+            }
         }
 
         // 2. If awaiting candidate selection ("1", "2", "option 1", etc.)
@@ -97,8 +105,8 @@ object CommandParser {
         if (matchesAnyExactOrPrefix(text, configs, "back")) return NovaIntent.Back
         if (matchesAnyExactOrPrefix(text, configs, "home")) return NovaIntent.Home
         if (matchesAnyExactOrPrefix(text, configs, "recents")) return NovaIntent.Recents
-        if (matchesAnyExactOrPrefix(text, configs, "confirm_yes")) return NovaIntent.ConfirmYes
-        if (matchesAnyExactOrPrefix(text, configs, "confirm_no")) return NovaIntent.ConfirmNo
+        if (isMultilingualConfirmYes(text) || matchesAnyExactOrPrefix(text, configs, "confirm_yes")) return NovaIntent.ConfirmYes
+        if (isMultilingualConfirmNo(text) || matchesAnyExactOrPrefix(text, configs, "confirm_no")) return NovaIntent.ConfirmNo
 
         // 4. Parameterized commands
         extractArgument(text, configs, "long_press")?.let { arg ->
@@ -256,6 +264,27 @@ object CommandParser {
             if (lower.split(Regex("\\s+")).contains(word)) return value
         }
         return null
+    }
+
+    fun isMultilingualConfirmYes(text: String): Boolean {
+        val norm = text.lowercase().trim().trim('.', ',', '!', '?', '।', '۔')
+        val yesWords = setOf(
+            "yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "send", "go ahead",
+            "haan", "han", "ha", "haa", "ji", "ji haan", "bhej", "bhej do", "bhej dal",
+            "bhaj dal", "kar do", "kardo", "bhejo", "हाँ", "हां", "जी", "भेज", "भेज दो",
+            "ہاں", "جی", "بھیج", "بھیج دو", "ٹھیک ہے"
+        )
+        return norm in yesWords || yesWords.any { w -> w.length >= 4 && norm.startsWith("$w ") }
+    }
+
+    fun isMultilingualConfirmNo(text: String): Boolean {
+        val norm = text.lowercase().trim().trim('.', ',', '!', '?', '।', '۔')
+        val noWords = setOf(
+            "no", "nope", "cancel", "stop", "don't", "dont", "abort", "never mind",
+            "nahi", "na", "mat", "mat bhej", "ruko", "rehne do", "nahin", "chodo",
+            "नहीं", "ना", "मत", "रुको", "कैंसल", "نہیں", "مت", "رکو"
+        )
+        return norm in noWords || noWords.any { w -> w.length >= 4 && norm.startsWith("$w ") }
     }
 
     private fun parseSystemSettingIntent(rawText: String): NovaIntent? {

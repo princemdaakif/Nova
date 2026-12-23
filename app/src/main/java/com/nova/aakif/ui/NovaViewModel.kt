@@ -11,10 +11,16 @@ import com.nova.aakif.accessibility.NovaAccessibilityService
 import com.nova.aakif.data.local.CommandHistoryEntity
 import com.nova.aakif.data.local.NovaSettings
 import com.nova.aakif.data.local.ThemeMode
+import com.nova.aakif.data.local.UserDictionaryData
 import com.nova.aakif.data.model.CommandConfig
+import com.nova.aakif.data.model.MIXED_LANGUAGE_CODE
+import com.nova.aakif.data.model.MixedAsrModelVariant
 import com.nova.aakif.data.model.PackStatus
 import com.nova.aakif.data.model.SpeakerModelVariant
 import com.nova.aakif.data.model.VoskVariant
+import com.nova.aakif.update.UpdateCheckWorker
+import com.nova.aakif.update.UpdateUiState
+import com.nova.aakif.voice.ModelComparisonResult
 import com.nova.aakif.voice.NovaVoiceService
 import com.nova.aakif.voice.TtsStatus
 import com.nova.aakif.voice.VoiceEngineState
@@ -47,9 +53,15 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     val speakerStatuses: StateFlow<Map<String, PackStatus>> = app.languagePackRepository.speakerStatuses
 
+    val mixedStatuses: StateFlow<Map<String, PackStatus>> = app.languagePackRepository.mixedStatuses
+
     val vadStatus: StateFlow<PackStatus> = app.languagePackRepository.vadStatus
 
     val voiceProfileSummary: StateFlow<VoiceProfileSummary> = app.speakerEngine.profileSummary
+
+    val dictionary: StateFlow<UserDictionaryData> = app.userDictionaryStore.data
+
+    val updateState: StateFlow<UpdateUiState> = app.updateManager.state
 
     val history: StateFlow<List<CommandHistoryEntity>> = app.historyRepository.recentHistory
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -83,6 +95,12 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _loadedRamSummary = MutableStateFlow("")
     val loadedRamSummary: StateFlow<String> = _loadedRamSummary.asStateFlow()
+
+    private val _comparisonResults = MutableStateFlow<List<ModelComparisonResult>>(emptyList())
+    val comparisonResults: StateFlow<List<ModelComparisonResult>> = _comparisonResults.asStateFlow()
+
+    private val _isComparingModels = MutableStateFlow(false)
+    val isComparingModels: StateFlow<Boolean> = _isComparingModels.asStateFlow()
 
     init {
         refreshEnvironment()
@@ -475,6 +493,157 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun resetCommandJson(languageCode: String): Result<CommandConfig> =
         app.commandConfigRepository.resetToDefault(languageCode)
+
+    fun downloadMixedAsrPack(variant: MixedAsrModelVariant) {
+        viewModelScope.launch {
+            val res = app.languagePackRepository.downloadMixedAsrPack(variant)
+            _freeStorageBytes.value = withContext(Dispatchers.IO) {
+                app.languagePackRepository.availableInternalBytes()
+            }
+            res.onFailure { _uiMessage.value = it.message ?: "Mixed model download failed." }
+        }
+    }
+
+    fun deleteMixedAsrPack(variant: MixedAsrModelVariant) {
+        viewModelScope.launch {
+            app.languagePackRepository.deleteMixedAsrPack(variant)
+            _freeStorageBytes.value = withContext(Dispatchers.IO) {
+                app.languagePackRepository.availableInternalBytes()
+            }
+        }
+    }
+
+    fun selectMixedAsrVariant(variant: MixedAsrModelVariant) {
+        viewModelScope.launch {
+            app.preferences.setMixedAsrVariant(variant)
+            app.sherpaEngine.setPreferredMixedVariant(variant)
+            app.preferences.setActiveSpeechLanguage(MIXED_LANGUAGE_CODE)
+            _uiMessage.value = "Mixed Language mode active: ${variant.displayName}"
+        }
+    }
+
+    fun activateMixedLanguageMode() {
+        viewModelScope.launch {
+            app.preferences.setActiveSpeechLanguage(MIXED_LANGUAGE_CODE)
+            _uiMessage.value = "Mixed EN/HI/UR/Dakhni mode active."
+        }
+    }
+
+    fun compareInstalledModelsOnVoice() {
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            _uiMessage.value = "Grant Microphone permission first to record a test clip."
+            return
+        }
+        viewModelScope.launch {
+            _isComparingModels.value = true
+            _comparisonResults.value = emptyList()
+            try {
+                _uiMessage.value = "Speak a mixed sentence for 4 seconds..."
+                val clip = app.speakerEngine.recordClip(maxDurationMs = 4500L) { level ->
+                    _recordingLevel.value = level
+                }
+                val samples = clip.getOrElse {
+                    _uiMessage.value = it.message ?: "Recording failed."
+                    return@launch
+                }
+                val results = app.sherpaEngine.compareInstalledModels(samples, 16000)
+                _comparisonResults.value = results
+                if (results.isEmpty()) {
+                    _uiMessage.value = "Download at least one Whisper/Hinglish or Hindi/Urdu pack first."
+                }
+            } finally {
+                _isComparingModels.value = false
+                _recordingLevel.value = 0f
+            }
+        }
+    }
+
+    fun setGemmaEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setGemmaEnabled(enabled)
+            if (!enabled) app.gemmaEngine.release()
+        }
+    }
+
+    fun importGemmaModel(uri: android.net.Uri, displayName: String) {
+        viewModelScope.launch {
+            val res = app.gemmaEngine.importModelFromUri(uri, displayName)
+            res.onSuccess { path ->
+                app.preferences.setGemmaModelPath(path)
+                app.preferences.setGemmaEnabled(true)
+                _uiMessage.value = "On-device Gemma model ready."
+            }.onFailure {
+                _uiMessage.value = it.message ?: "Could not import Gemma model."
+            }
+        }
+    }
+
+    fun clearGemmaModel() {
+        viewModelScope.launch {
+            val path = settings.value.gemmaModelPath
+            app.gemmaEngine.release()
+            if (path.isNotBlank()) runCatching { java.io.File(path).delete() }
+            app.preferences.setGemmaModelPath("")
+            app.preferences.setGemmaEnabled(false)
+            _uiMessage.value = "Removed local Gemma model."
+        }
+    }
+
+    fun addNickname(nickname: String, contactName: String, phone: String) {
+        viewModelScope.launch { app.userDictionaryStore.addOrUpdateNickname(nickname, contactName, phone) }
+    }
+
+    fun removeNickname(nickname: String) {
+        viewModelScope.launch { app.userDictionaryStore.removeNickname(nickname) }
+    }
+
+    fun addCustomPhrase(phrase: String, meaning: String) {
+        viewModelScope.launch { app.userDictionaryStore.addOrUpdatePhrase(phrase, meaning) }
+    }
+
+    fun removeCustomPhrase(phrase: String) {
+        viewModelScope.launch { app.userDictionaryStore.removePhrase(phrase) }
+    }
+
+    fun resetDefaultPhrases() {
+        viewModelScope.launch { app.userDictionaryStore.resetDefaultPhrases() }
+    }
+
+    fun addCorrection(heard: String, corrected: String) {
+        viewModelScope.launch { app.userDictionaryStore.recordCorrection(heard, corrected) }
+    }
+
+    fun removeCorrection(heard: String) {
+        viewModelScope.launch { app.userDictionaryStore.removeCorrection(heard) }
+    }
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setAutoUpdateEnabled(enabled)
+            UpdateCheckWorker.scheduleDaily(app, enabled)
+        }
+    }
+
+    fun setContinuousSessionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setContinuousSessionEnabled(enabled)
+            if (!enabled) app.voiceCoordinator.endSession("Continuous session disabled.")
+        }
+    }
+
+    fun setSessionTimeoutSeconds(seconds: Int) {
+        viewModelScope.launch {
+            app.preferences.setSessionTimeoutSeconds(seconds)
+        }
+    }
+
+    fun checkForUpdatesNow() {
+        viewModelScope.launch {
+            app.updateManager.checkAndInstallIfNewer(manualCheck = true)
+        }
+    }
 
     fun clearMessage() {
         _uiMessage.value = null

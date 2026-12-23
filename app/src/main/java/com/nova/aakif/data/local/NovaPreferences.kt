@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.nova.aakif.data.model.MixedAsrModelVariant
 import com.nova.aakif.data.model.SpeakerModelVariant
 import com.nova.aakif.data.model.VoskVariant
 import kotlinx.coroutines.flow.Flow
@@ -39,7 +40,18 @@ data class NovaSettings(
     val voiceProfileNeedsReenroll: Boolean = false,
     // Speech & Speed (VAD)
     val vadSensitivity: Float = 0.50f,
-    val pauseTimeoutMs: Long = 1500L
+    val pauseTimeoutMs: Long = 1500L,
+    // Mixed Language & Optional On-Device Gemma
+    val mixedAsrVariant: MixedAsrModelVariant = MixedAsrModelVariant.HINGLISH_SWIFT,
+    val gemmaEnabled: Boolean = false,
+    val gemmaModelPath: String = "",
+    // In-App GitHub Updates
+    val autoUpdateEnabled: Boolean = true,
+    val lastUpdateCheckMs: Long = 0L,
+    val lastNotifiedVersion: String = "",
+    // Continuous Listening Session
+    val continuousSessionEnabled: Boolean = true,
+    val sessionTimeoutSeconds: Int = 30
 )
 
 class NovaPreferences(private val context: Context) {
@@ -62,6 +74,14 @@ class NovaPreferences(private val context: Context) {
         val VOICE_PROFILE_NEEDS_REENROLL = booleanPreferencesKey("voice_profile_needs_reenroll")
         val VAD_SENSITIVITY = floatPreferencesKey("vad_sensitivity")
         val PAUSE_TIMEOUT_MS = longPreferencesKey("pause_timeout_ms")
+        val MIXED_ASR_VARIANT = stringPreferencesKey("mixed_asr_variant")
+        val GEMMA_ENABLED = booleanPreferencesKey("gemma_enabled")
+        val GEMMA_MODEL_PATH = stringPreferencesKey("gemma_model_path")
+        val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
+        val LAST_NOTIFIED_VERSION = stringPreferencesKey("last_notified_version")
+        val CONTINUOUS_SESSION_ENABLED = booleanPreferencesKey("continuous_session_enabled")
+        val SESSION_TIMEOUT_SECONDS = androidx.datastore.preferences.core.intPreferencesKey("session_timeout_seconds")
     }
 
     val settingsFlow: Flow<NovaSettings> = context.novaDataStore.data.map { prefs ->
@@ -72,6 +92,9 @@ class NovaPreferences(private val context: Context) {
         val spkStr = prefs[Keys.SPEAKER_MODEL_VARIANT] ?: SpeakerModelVariant.WESPEAKER_RESNET34.id
         val spk = SpeakerModelVariant.entries.firstOrNull { it.id == spkStr }
             ?: SpeakerModelVariant.WESPEAKER_RESNET34
+        val mixedStr = prefs[Keys.MIXED_ASR_VARIANT] ?: MixedAsrModelVariant.HINGLISH_SWIFT.id
+        val mixedVariant = MixedAsrModelVariant.entries.firstOrNull { it.id == mixedStr }
+            ?: MixedAsrModelVariant.HINGLISH_SWIFT
         NovaSettings(
             activeSpeechLanguage = prefs[Keys.ACTIVE_SPEECH_LANG] ?: "en",
             uiLanguage = prefs[Keys.UI_LANG] ?: "en",
@@ -90,7 +113,15 @@ class NovaPreferences(private val context: Context) {
             speakerModelVariant = spk,
             voiceProfileNeedsReenroll = prefs[Keys.VOICE_PROFILE_NEEDS_REENROLL] ?: false,
             vadSensitivity = (prefs[Keys.VAD_SENSITIVITY] ?: 0.50f).coerceIn(0.15f, 0.90f),
-            pauseTimeoutMs = (prefs[Keys.PAUSE_TIMEOUT_MS] ?: 1500L).coerceIn(800L, 3500L)
+            pauseTimeoutMs = (prefs[Keys.PAUSE_TIMEOUT_MS] ?: 1500L).coerceIn(800L, 3500L),
+            mixedAsrVariant = mixedVariant,
+            gemmaEnabled = prefs[Keys.GEMMA_ENABLED] ?: false,
+            gemmaModelPath = prefs[Keys.GEMMA_MODEL_PATH] ?: "",
+            autoUpdateEnabled = prefs[Keys.AUTO_UPDATE_ENABLED] ?: true,
+            lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
+            lastNotifiedVersion = prefs[Keys.LAST_NOTIFIED_VERSION] ?: "",
+            continuousSessionEnabled = prefs[Keys.CONTINUOUS_SESSION_ENABLED] ?: true,
+            sessionTimeoutSeconds = (prefs[Keys.SESSION_TIMEOUT_SECONDS] ?: 30).coerceIn(10, 120)
         )
     }
 
@@ -171,5 +202,37 @@ class NovaPreferences(private val context: Context) {
 
     suspend fun setPauseTimeoutMs(timeoutMs: Long) {
         context.novaDataStore.edit { it[Keys.PAUSE_TIMEOUT_MS] = timeoutMs.coerceIn(800L, 3500L) }
+    }
+
+    suspend fun setMixedAsrVariant(variant: MixedAsrModelVariant) {
+        context.novaDataStore.edit { it[Keys.MIXED_ASR_VARIANT] = variant.id }
+    }
+
+    suspend fun setGemmaEnabled(enabled: Boolean) {
+        context.novaDataStore.edit { it[Keys.GEMMA_ENABLED] = enabled }
+    }
+
+    suspend fun setGemmaModelPath(path: String) {
+        context.novaDataStore.edit { it[Keys.GEMMA_MODEL_PATH] = path.trim() }
+    }
+
+    suspend fun setAutoUpdateEnabled(enabled: Boolean) {
+        context.novaDataStore.edit { it[Keys.AUTO_UPDATE_ENABLED] = enabled }
+    }
+
+    suspend fun setLastUpdateCheckMs(ms: Long) {
+        context.novaDataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = ms }
+    }
+
+    suspend fun setLastNotifiedVersion(version: String) {
+        context.novaDataStore.edit { it[Keys.LAST_NOTIFIED_VERSION] = version }
+    }
+
+    suspend fun setContinuousSessionEnabled(enabled: Boolean) {
+        context.novaDataStore.edit { it[Keys.CONTINUOUS_SESSION_ENABLED] = enabled }
+    }
+
+    suspend fun setSessionTimeoutSeconds(seconds: Int) {
+        context.novaDataStore.edit { it[Keys.SESSION_TIMEOUT_SECONDS] = seconds.coerceIn(10, 120) }
     }
 }

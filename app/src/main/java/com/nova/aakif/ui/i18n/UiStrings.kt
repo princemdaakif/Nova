@@ -45,7 +45,7 @@ data class UiStrings(
     val speakResponsesLabel: String = "Speak replies with offline TTS",
     val startOnBootLabel: String = "Restart listening after reboot",
     val privacyCardTitle: String = "100% On-Device Privacy",
-    val privacyCardBody: String = "No analytics, no ads, no accounts, and no telemetry. Internet is used only when you tap Download for an offline model pack. Password, OTP, banking, and payment screens are automatically blocked."
+    val privacyCardBody: String = "No analytics, no ads, no accounts, and no telemetry. All voice and message processing stays on your phone. Internet is used only for offline model downloads and signature-verified app updates. Text inside received messages is treated only as content, never as commands. Password, OTP, banking, and payment screens are automatically blocked."
 )
 
 object UiStringCatalog {

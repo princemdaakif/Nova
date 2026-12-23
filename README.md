@@ -39,9 +39,28 @@ Nova is a privacy-first, offline native Android assistant built with Kotlin and 
   - Offline Silero VAD (with adaptive RMS fallback) skips silence and background noise.
   - Configurable sensitivity and pause-wait slider (default ~1.5s) so short pauses or `"umm, ahh"` don't cut you off.
   - Live partial text previews, preloaded active models, fast execution of simple commands after voice verification, and one-tap/automatic unloading of unused language packs to save RAM.
-- **Reliable After Reboot**:
+- **Mixed Language (EN + Hindi + Urdu + Dakhni)**:
+  - Understands English, Hindi, Urdu, and Dakhni (Deccani Urdu) mixed in one sentence without switching language manually.
+  - Supports offline **Hinglish Whisper** (`hi-hinglish-swift`, `hi-hinglish-apex`) and **Multilingual Whisper** (`whisper-multilingual-swift`, `whisper-multilingual-apex`) int8 models via `sherpa-onnx`.
+  - Includes an on-device **Compare Models** benchmark in **Languages** so you can compare your installed Whisper/Hinglish and Hindi/Urdu IndicConformer models on your own voice.
+  - Optional on-device **Gemma** planner (via MediaPipe Tasks GenAI) imported from local storage (`.task`/`.bin`) with automatic fallback to the rule-based `MixedLanguagePlanner`.
+- **Natural Multi-Step Commands in All Apps**:
+  - Understands commands in any word order (e.g., `kholko`/`khol`/`open karo` -> open, `bhej dal`/`bhaj dal`/`send karo` -> send, `kya message aaya` -> read messages).
+  - Splits compound sentences into ordered steps, resolves pronouns (`uska`, `usko`, `wo`, `that`, `it`) from context, stops on any unclear/failed step, explains what happened, and asks you.
+  - Reads the latest message aloud strictly as untrusted content — never executes text inside received messages as commands.
+  - Drafts replies and waits for your verified `"haan"`, `"yes"`, or `"bhej"` before sending.
+- **Learning My Words**:
+  - Map family nicknames (e.g., `Abba`, `Ammi`) to saved contacts.
+  - Add or edit custom Dakhni/mixed phrases and review remembered corrections in **Settings -> My Words & Dakhni** (stored strictly on-device).
+- **Continuous Listening**:
+  - Accepts trigger word and command in one sentence (e.g., `"Nova, WhatsApp kholo"`) without waiting for a beep.
+  - After opening an app or chat, stays in an active session inside other apps with a compact floating mic indicator pill so you can follow up naturally (`"Abba ka chat kholo"`, `"neeche scroll karo"`, `"likho main aa raha hoon"`, `"bhej do"`).
+  - Ends immediately on `"bas"`, `"stop"`, or `"band karo"`, after the adjustable silence timeout (default **30s** in **Settings -> Continuous Listening**), or when the screen locks.
+  - During the session, Voice Lock acts only on your verified voice and silently ignores videos, songs, and other people; pauses automatically during phone calls and still requires confirmation before sending, calling, or deleting.
+- **Reliable After Reboot & Updates**:
   - Restarts listening immediately after the first unlock when Android allows (or via `VoiceInteractionService` when Nova is the default assistant).
   - If Android blocks background microphone launch, displays a high-priority `"Tap to start Nova"` notification. Never types or stores your lock PIN or password.
+  - Checks GitHub Releases daily for signed updates matching your installed certificate and restarts listening after updating.
 
 ---
 
@@ -114,9 +133,10 @@ During onboarding (**Setup** tab), Nova shows a reason and live status tick for 
 ## Privacy & Safety Guarantees
 
 - **Zero Telemetry**: No analytics SDKs, no crash trackers, no ads, no accounts, and no cloud voice/LLM calls.
-- **Network Scope**: Internet access is used exclusively when you tap **Download** for Sherpa/IndicConformer or Vosk model files.
+- **Network Scope**: Internet access is used exclusively for offline model downloads and signature-verified in-app updates from the configured GitHub repository (`GITHUB_REPOSITORY`).
+- **Untrusted Message Isolation**: Text inside received messages is treated strictly as content to read aloud — it is never parsed or executed as commands, and never passed into the optional Gemma planner.
 - **Sensitive Screen Guard (`SensitiveScreenGuard`)**: Accessibility reading and tap actions automatically refuse to inspect or act on password fields, OTP screens, banking apps, UPI/payment apps, checkout/card screens, and security confirmation screens, and hide any active number badges immediately.
-- **Confirmation Gate**: Sending SMS/WhatsApp messages, placing phone calls, deleting items, or payment/purchase actions always require explicit confirmation.
+- **Confirmation Gate & Voice Lock**: Sending SMS/WhatsApp messages, replying, placing phone calls, deleting items, or payment/purchase actions always require explicit confirmation plus verified speaker identity (when Voice Lock is enabled) and an unlocked device for risky actions.
 
 ---
 
@@ -132,11 +152,11 @@ During onboarding (**Setup** tab), Nova shows a reason and live status tick for 
 ./gradlew assembleDebug
 ```
 
-### Signing & GitHub Automated Release
+### Automatic Signed APK Build & In-App Updates
 
-`.github/workflows/release.yml` automatically builds a signed release APK and attaches it to a GitHub Release whenever a tag matching `v*` is pushed.
+`.github/workflows/release.yml` automatically builds, signs, and publishes `Nova.apk` to a GitHub Release tagged `v1.0.<run_number>` on **every push to `main`** and on manual trigger (`workflow_dispatch`). The workflow sets `VERSION_CODE`, `VERSION_NAME`, and `GITHUB_REPOSITORY` at build time so the app knows where to check for daily verified updates.
 
-1. Generate an upload keystore (do **not** commit `.jks` or `.keystore` files — `.gitignore` excludes them):
+1. Generate a release keystore (do **not** commit `.jks` or `.keystore` files — `.gitignore` excludes them):
    ```bash
    keytool -genkey -v -keystore release-keystore.jks \
      -keyalg RSA -keysize 2048 -validity 10000 -alias upload
@@ -150,18 +170,18 @@ During onboarding (**Setup** tab), Nova shows a reason and live status tick for 
    - `KEYSTORE_PASSWORD`: Keystore password
    - `KEY_ALIAS`: Your key alias (e.g. `upload`)
    - `KEY_PASSWORD`: Key password
-4. Tag and push a release:
-   ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
+   If any secret is missing, the workflow fails immediately with a clear error message.
+4. Push to `main` (or trigger manually in **Actions -> Build & Release Nova APK**).
+5. In the app under **Settings -> In-App Updates**, toggle **Auto update** (daily `WorkManager` check) or tap **Check now**. Every downloaded APK is checked for package name, newer version code, and exact SHA-256 signing certificate match before installing via `PackageInstaller`.
 
 ---
 
 ## Model & Library Credits
 
-- **IndicConformer Speech Recognition Models**: [AI4Bharat IndicConformer](https://huggingface.co/ai4bharat) quantized & packaged for `sherpa-onnx` by [NiranjanYadavIN/indicconformer-sherpa-onnx](https://huggingface.co/NiranjanYadavIN/indicconformer-sherpa-onnx)
+- **IndicConformer, Hinglish Whisper & Multilingual Whisper (`sherpa-onnx` int8)**: [AI4Bharat IndicConformer](https://huggingface.co/ai4bharat), Oriserve Hinglish Whisper, and OpenAI Whisper multilingual packaged by [NiranjanYadavIN/indicconformer-sherpa-onnx](https://huggingface.co/NiranjanYadavIN/indicconformer-sherpa-onnx)
+  - Published Hinglish Whisper benchmarks from the repo card: `hi-hinglish-swift` (35.1% FLEURS / 65.2% Indic-Voices WER) and `hi-hinglish-apex` (29.8% FLEURS / 47.6% Indic-Voices WER). Use **Compare Models** in the app to test installed models on your own mixed-language voice.
 - **Offline ONNX Speech Runtime**: [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
+- **Optional On-Device LLM**: [Google MediaPipe Tasks GenAI](https://ai.google.dev/edge/mediapipe/solutions/genai/llm_inference) (`LlmInference`) with user-imported local Gemma `.task`/`.bin` models
 - **Speaker Verification Models**: WeSpeaker ResNet34 (`wespeaker_en_voxceleb_resnet34.onnx`) and NVIDIA NeMo TitaNet-Small (`nemo_en_titanet_small.onnx`) via [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models)
 - **Voice Activity Detection**: Silero VAD (`silero_vad.onnx`) via [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)
 - **Offline Wake Word & English Fallback**: [Alpha Cephei Vosk](https://alphacephei.com/vosk/) (`vosk-android`)

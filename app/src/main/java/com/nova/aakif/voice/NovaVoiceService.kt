@@ -1,22 +1,28 @@
 package com.nova.aakif.voice
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.nova.aakif.MainActivity
 import com.nova.aakif.NovaApplication
 import com.nova.aakif.R
+import com.nova.aakif.accessibility.NovaAccessibilityService
+import com.nova.aakif.accessibility.NovaOverlayManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,6 +38,33 @@ class NovaVoiceService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var wakeWordJob: Job? = null
     private var singleCaptureJob: Job? = null
+    private var fallbackOverlay: NovaOverlayManager? = null
+    private var audioManager: AudioManager? = null
+    private var keyguardManager: KeyguardManager? = null
+    private var powerManager: PowerManager? = null
+
+    @Volatile
+    private var callActive: Boolean = false
+
+    @Volatile
+    private var screenOffOrLocked: Boolean = false
+
+    private var modeChangedListener: Any? = null
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOffOrLocked = true
+                    app.voiceCoordinator.endSession("Screen locked. Say \"Nova\" after unlocking.")
+                    hideMicIndicatorEverywhere()
+                }
+                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
+                    screenOffOrLocked = isDeviceLockedOrOff()
+                }
+            }
+        }
+    }
 
     private val app: NovaApplication
         get() = application as NovaApplication
@@ -40,6 +73,38 @@ class NovaVoiceService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        audioManager = getSystemService(AudioManager::class.java)
+        keyguardManager = getSystemService(KeyguardManager::class.java)
+        powerManager = getSystemService(PowerManager::class.java)
+        fallbackOverlay = NovaOverlayManager(this, isAccessibilityOverlay = false)
+        callActive = ContinuousSessionHelper.isCallAudioMode(audioManager?.mode ?: AudioManager.MODE_NORMAL)
+        screenOffOrLocked = isDeviceLockedOrOff()
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(screenReceiver, filter)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val listener = AudioManager.OnModeChangedListener { mode ->
+                val inCall = ContinuousSessionHelper.isCallAudioMode(mode)
+                callActive = inCall
+                app.voiceCoordinator.setPausedForCall(inCall)
+                if (inCall) {
+                    hideMicIndicatorEverywhere()
+                }
+            }
+            modeChangedListener = listener
+            runCatching { audioManager?.addOnModeChangedListener(mainExecutor, listener) }
+        }
+
         observeCoordinatorForNotification()
     }
 
@@ -48,6 +113,11 @@ class NovaVoiceService : Service() {
             ACTION_STOP -> {
                 stopServiceCleanly()
                 return START_NOT_STICKY
+            }
+            ACTION_END_SESSION -> {
+                app.voiceCoordinator.endSession("Session ended.")
+                hideMicIndicatorEverywhere()
+                return START_STICKY
             }
             ACTION_LISTEN_NOW -> {
                 if (!promoteToForeground("Listening for command...")) {
@@ -66,6 +136,37 @@ class NovaVoiceService : Service() {
                 return START_STICKY
             }
         }
+    }
+
+    private fun isDeviceLockedOrOff(): Boolean {
+        val interactive = powerManager?.isInteractive ?: true
+        val locked = keyguardManager?.isDeviceLocked ?: false
+        return !interactive || locked
+    }
+
+    private fun isCallInProgress(): Boolean {
+        val mode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+        val inCall = ContinuousSessionHelper.isCallAudioMode(mode)
+        if (inCall != callActive) {
+            callActive = inCall
+            app.voiceCoordinator.setPausedForCall(inCall)
+        }
+        return inCall
+    }
+
+    private fun showMicIndicator(label: String, isActiveSession: Boolean, isPaused: Boolean = false) {
+        val acc = NovaAccessibilityService.instance
+        if (acc != null) {
+            fallbackOverlay?.hideMicIndicator()
+            acc.showMicIndicator(label, isActiveSession, isPaused)
+        } else {
+            fallbackOverlay?.showMicIndicator(label, isActiveSession, isPaused)
+        }
+    }
+
+    private fun hideMicIndicatorEverywhere() {
+        NovaAccessibilityService.instance?.hideMicIndicator()
+        fallbackOverlay?.hideMicIndicator()
     }
 
     private fun promoteToForeground(statusText: String): Boolean {
@@ -98,6 +199,17 @@ class NovaVoiceService : Service() {
         wakeWordJob = serviceScope.launch {
             app.voiceCoordinator.setServiceRunning(true, "Preparing offline wake word...")
             while (isActive) {
+                // Pause listening completely during cellular or VoIP phone calls
+                if (isCallInProgress()) {
+                    app.voiceCoordinator.setPausedForCall(true)
+                    hideMicIndicatorEverywhere()
+                    delay(1000L)
+                    continue
+                }
+
+                // Refresh screen lock state
+                screenOffOrLocked = isDeviceLockedOrOff()
+
                 val settings = app.preferences.current()
                 val voskInstalled = app.languagePackRepository.isVoskInstalled(settings.voskVariant)
                 if (!voskInstalled) {
@@ -113,18 +225,106 @@ class NovaVoiceService : Service() {
                     true,
                     "Say \"${settings.wakeWord}\" (offline)"
                 )
+                hideMicIndicatorEverywhere()
+
                 app.voskEngine.listenForWakeWord(
                     wakePhrase = settings.wakeWord,
                     variant = settings.voskVariant,
-                    vadSensitivity = settings.vadSensitivity
-                ) { wakeAudio ->
+                    vadSensitivity = settings.vadSensitivity,
+                    pauseTimeoutMs = settings.pauseTimeoutMs,
+                    shouldPause = { isCallInProgress() }
+                ) { wakeAudio, inlineCommand ->
+                    if (isCallInProgress()) return@listenForWakeWord
+
                     val allowed = app.voiceCoordinator.verifyWakeWordSpeaker(wakeAudio)
-                    if (allowed) {
+                    if (!allowed) return@listenForWakeWord
+
+                    if (inlineCommand.isNotBlank()) {
+                        // Single-sentence trigger + command ("Nova, WhatsApp kholo"): run immediately with NO beep!
+                        showMicIndicator("Working...", isActiveSession = true)
+                        app.voiceCoordinator.processUtterance(
+                            rawUtterance = inlineCommand,
+                            languageCode = settings.activeSpeechLanguage,
+                            engineUsed = "Vosk Inline + Wake"
+                        )
+                    } else {
+                        // Bare wake phrase: play subtle chime and capture the command
                         playWakeChime()
-                        app.voiceCoordinator.captureAndHandleCommand(fromWakeWord = true)
+                        showMicIndicator("Listening", isActiveSession = true)
+                        app.voiceCoordinator.captureAndHandleCommand(
+                            fromWakeWord = true,
+                            inContinuousSession = false
+                        )
                     }
+
+                    // Stay in continuous session if active (e.g. after opening an app or chat)
+                    val curSettings = app.preferences.current()
+                    if (curSettings.continuousSessionEnabled &&
+                        !isCallInProgress() &&
+                        !isDeviceLockedOrOff() &&
+                        (app.voiceCoordinator.state.value.isSessionActive || inlineCommand.isBlank())
+                    ) {
+                        runContinuousSessionLoop()
+                    }
+                    hideMicIndicatorEverywhere()
                 }
-                delay(400L)
+                delay(350L)
+            }
+        }
+    }
+
+    /**
+     * Keeps listening inside other apps without requiring "Nova" until:
+     * - User says "bas", "stop", or "band karo"
+     * - Configured silence timeout elapses (default 30s) with no verified owner speech
+     * - Screen locks / turns off
+     * - A phone call starts
+     *
+     * Videos, songs, and other people are silently ignored by Voice Lock and do NOT reset the timer.
+     */
+    private suspend fun runContinuousSessionLoop() {
+        val settings = app.preferences.current()
+        val timeoutMs = settings.sessionTimeoutSeconds.coerceIn(10, 120) * 1000L
+        var lastOwnerActivityMs = System.currentTimeMillis()
+        app.voiceCoordinator.startSession(settings.sessionTimeoutSeconds)
+
+        while (true) {
+            if (isCallInProgress()) {
+                app.voiceCoordinator.setPausedForCall(true)
+                hideMicIndicatorEverywhere()
+                return
+            }
+            if (isDeviceLockedOrOff()) {
+                app.voiceCoordinator.endSession("Screen locked. Say \"${settings.wakeWord}\" after unlocking.")
+                hideMicIndicatorEverywhere()
+                return
+            }
+            if (!app.voiceCoordinator.state.value.isSessionActive) {
+                hideMicIndicatorEverywhere()
+                return
+            }
+
+            val elapsed = System.currentTimeMillis() - lastOwnerActivityMs
+            val remainingSec = ((timeoutMs - elapsed + 999L) / 1000L).toInt().coerceAtLeast(0)
+            if (elapsed >= timeoutMs) {
+                app.voiceCoordinator.endSession("Session timed out. Say \"${settings.wakeWord}\" anytime.")
+                hideMicIndicatorEverywhere()
+                return
+            }
+
+            app.voiceCoordinator.updateSessionCountdown(remainingSec)
+            showMicIndicator("Listening • ${remainingSec}s", isActiveSession = true)
+
+            val ownerSpokeCommand = app.voiceCoordinator.captureAndHandleCommand(
+                fromWakeWord = false,
+                inContinuousSession = true
+            )
+            if (ownerSpokeCommand && app.voiceCoordinator.state.value.isSessionActive) {
+                lastOwnerActivityMs = System.currentTimeMillis()
+                val freshSettings = app.preferences.current()
+                app.voiceCoordinator.updateSessionCountdown(freshSettings.sessionTimeoutSeconds)
+            } else {
+                delay(150L)
             }
         }
     }
@@ -133,8 +333,22 @@ class NovaVoiceService : Service() {
         if (singleCaptureJob?.isActive == true) return
         singleCaptureJob = serviceScope.launch {
             wakeWordJob?.cancel()
+            if (isCallInProgress()) {
+                app.voiceCoordinator.setPausedForCall(true)
+                startWakeWordLoop()
+                return@launch
+            }
             playWakeChime()
+            showMicIndicator("Listening", isActiveSession = true)
             app.voiceCoordinator.captureAndHandleCommand(fromWakeWord = false)
+            if (app.preferences.current().continuousSessionEnabled &&
+                app.voiceCoordinator.state.value.isSessionActive &&
+                !isCallInProgress() &&
+                !isDeviceLockedOrOff()
+            ) {
+                runContinuousSessionLoop()
+            }
+            hideMicIndicatorEverywhere()
             startWakeWordLoop()
         }
     }
@@ -144,13 +358,13 @@ class NovaVoiceService : Service() {
             app.voiceCoordinator.state.collectLatest { st ->
                 if (st.isServiceRunning) {
                     val nm = getSystemService(android.app.NotificationManager::class.java)
-                    nm?.notify(NOTIFICATION_ID, buildNotification(st.statusDetail))
+                    nm?.notify(NOTIFICATION_ID, buildNotification(st.statusDetail, st.isSessionActive))
                 }
             }
         }
     }
 
-    private fun buildNotification(statusText: String): Notification {
+    private fun buildNotification(statusText: String, isSessionActive: Boolean = false): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
             100,
@@ -174,16 +388,26 @@ class NovaVoiceService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, NovaApplication.CHANNEL_LISTENING)
+        val builder = NotificationCompat.Builder(this, NovaApplication.CHANNEL_LISTENING)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(getString(R.string.app_name))
+            .setContentTitle(if (isSessionActive) "Nova • Active Session" else getString(R.string.app_name))
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent)
             .addAction(android.R.drawable.ic_btn_speak_now, "Listen", listenNowIntent)
-            .addAction(android.R.drawable.ic_media_pause, "Stop", stopIntent)
-            .build()
+
+        if (isSessionActive) {
+            val endSessionIntent = PendingIntent.getService(
+                this,
+                103,
+                Intent(this, NovaVoiceService::class.java).apply { action = ACTION_END_SESSION },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "End", endSessionIntent)
+        }
+        builder.addAction(android.R.drawable.ic_media_pause, "Stop", stopIntent)
+        return builder.build()
     }
 
     private fun playWakeChime() {
@@ -200,6 +424,8 @@ class NovaVoiceService : Service() {
     private fun stopServiceCleanly() {
         wakeWordJob?.cancel()
         singleCaptureJob?.cancel()
+        hideMicIndicatorEverywhere()
+        app.voiceCoordinator.endSession("Listening stopped")
         app.voiceCoordinator.setServiceRunning(false, "Listening stopped")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -209,6 +435,16 @@ class NovaVoiceService : Service() {
         super.onDestroy()
         wakeWordJob?.cancel()
         singleCaptureJob?.cancel()
+        hideMicIndicatorEverywhere()
+        fallbackOverlay?.destroy()
+        fallbackOverlay = null
+        runCatching { unregisterReceiver(screenReceiver) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (modeChangedListener as? AudioManager.OnModeChangedListener)?.let {
+                runCatching { audioManager?.removeOnModeChangedListener(it) }
+            }
+        }
+        app.voiceCoordinator.endSession("Listening stopped")
         app.voiceCoordinator.setServiceRunning(false)
         serviceScope.cancel()
     }
@@ -217,6 +453,7 @@ class NovaVoiceService : Service() {
         const val ACTION_START = "com.nova.aakif.action.START"
         const val ACTION_STOP = "com.nova.aakif.action.STOP"
         const val ACTION_LISTEN_NOW = "com.nova.aakif.action.LISTEN_NOW"
+        const val ACTION_END_SESSION = "com.nova.aakif.action.END_SESSION"
         private const val NOTIFICATION_ID = 4101
 
         fun start(context: Context) {

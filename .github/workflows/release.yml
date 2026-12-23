@@ -1,21 +1,39 @@
-name: Build and Release Signed APK
+name: Build and Release Nova APK
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   build-release:
-    name: Build Signed Release APK
+    name: Build Signed Nova.apk
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate required signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          [ -z "$KEYSTORE_BASE64" ] && MISSING="$MISSING KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PASSWORD" ] && MISSING="$MISSING KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && MISSING="$MISSING KEY_ALIAS"
+          [ -z "$KEY_PASSWORD" ] && MISSING="$MISSING KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required GitHub secret(s):$MISSING. Add them under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -26,6 +44,19 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+
+      - name: Ensure Gradle wrapper or install Gradle 9.3.1
+        id: gradle_cmd
+        run: |
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+          else
+            echo "Gradle wrapper not found; installing Gradle 9.3.1..."
+            curl -sL --fail -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-9.3.1-bin.zip"
+            unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
+            echo "cmd=/tmp/gradle-dist/gradle-9.3.1/bin/gradle" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Ensure sherpa-onnx AAR is present
         run: |
@@ -42,12 +73,8 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "Error: KEYSTORE_BASE64 secret is missing."
-            exit 1
-          fi
           echo "$KEYSTORE_BASE64" | tr -d '\n\r' | base64 -d > "${{ github.workspace }}/release-keystore.jks"
-          if [ -n "$KEY_ALIAS" ] && [ "$KEY_ALIAS" != "upload" ]; then
+          if [ "$KEY_ALIAS" != "upload" ]; then
             keytool -changealias \
               -keystore "${{ github.workspace }}/release-keystore.jks" \
               -storepass "$KEYSTORE_PASSWORD" \
@@ -56,25 +83,35 @@ jobs:
               -keypass "$KEY_PASSWORD"
           fi
 
-      - name: Grant execute permission for Gradle wrapper
-        run: chmod +x gradlew
-
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:testDebugUnitTest
 
       - name: Build signed release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/release-keystore.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: ${{ steps.gradle_cmd.outputs.cmd }} assembleRelease
+
+      - name: Rename APK to Nova.apk
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/Nova.apk"
 
       - name: Clean up keystore from runner
         if: always()
-        run: rm -f "${{ github.workspace }}/release-keystore.jks"
+        run: rm -f "${{ github.workspace }}/release-keystore.jks" /tmp/gradle.zip
 
-      - name: Attach signed APK to GitHub Release
+      - name: Publish Nova.apk to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/release/app-release.apk
+          tag_name: v1.0.${{ github.run_number }}
+          name: Nova v1.0.${{ github.run_number }}
+          files: Nova.apk
           generate_release_notes: true

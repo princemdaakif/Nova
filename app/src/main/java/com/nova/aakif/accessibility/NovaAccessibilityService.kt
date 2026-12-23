@@ -37,11 +37,10 @@ class NovaAccessibilityService : AccessibilityService() {
         if (pkg.isNotEmpty()) {
             currentPackageName = pkg
         }
-        // Immediately hide numbers overlay if user enters a sensitive screen
-        if (currentNumberedNodes.isNotEmpty() &&
-            SensitiveScreenGuard.evaluate(rootInActiveWindow, currentPackageName).isSensitive
-        ) {
-            hideNumbers()
+        // Immediately hide numbers & mic overlays if user enters a sensitive screen
+        if (SensitiveScreenGuard.evaluate(rootInActiveWindow, currentPackageName).isSensitive) {
+            if (currentNumberedNodes.isNotEmpty()) hideNumbers()
+            overlayManager?.hideMicIndicator()
         }
     }
 
@@ -61,6 +60,18 @@ class NovaAccessibilityService : AccessibilityService() {
 
     fun showToastBanner(msg: String) {
         overlayManager?.showTransientBanner(msg)
+    }
+
+    fun showMicIndicator(label: String, isActiveSession: Boolean, isPaused: Boolean = false) {
+        if (checkSafety().isSensitive) {
+            overlayManager?.hideMicIndicator()
+            return
+        }
+        overlayManager?.showMicIndicator(label, isActiveSession, isPaused)
+    }
+
+    fun hideMicIndicator() {
+        overlayManager?.hideMicIndicator()
     }
 
     fun areNumbersVisible(): Boolean = currentNumberedNodes.isNotEmpty()
@@ -293,6 +304,127 @@ class NovaAccessibilityService : AccessibilityService() {
         hideNumbers()
         val ok = performGlobalAction(GLOBAL_ACTION_RECENTS)
         return AccessibilityActionResult(ok, if (ok) "Opened Recents" else "Recents action failed")
+    }
+
+    /**
+     * Reads the latest visible incoming/chat message text on screen.
+     * SECURITY: Returned text is strictly untrusted CONTENT — callers must NEVER execute or parse it as commands.
+     */
+    fun readLatestVisibleMessage(): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) return AccessibilityActionResult(false, safety.reason)
+        val root = rootInActiveWindow ?: return AccessibilityActionResult(false, "No active chat window.")
+
+        val metrics = resources.displayMetrics
+        val minY = metrics.heightPixels * 0.14f
+        val maxY = metrics.heightPixels * 0.84f
+        val timeLikeRegex = Regex("^\\d{1,2}:\\d{2}(\\s?[ap]m)?$", RegexOption.IGNORE_CASE)
+        val ignoreLabels = setOf(
+            "send", "type a message", "message", "search", "attach", "camera", "voice",
+            "emoji", "back", "call", "video call", "more options", "online", "typing...",
+            "last seen", "today", "yesterday", "unread messages"
+        )
+
+        data class MsgCandidate(val text: String, val bottomY: Int)
+        val candidates = mutableListOf<MsgCandidate>()
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var visited = 0
+
+        while (stack.isNotEmpty() && visited < 500) {
+            val node = stack.removeFirst()
+            visited++
+            if (node.isVisibleToUser && !node.isEditable && !node.isPassword) {
+                val txt = node.text?.toString()?.trim().orEmpty()
+                if (txt.length >= 2 && txt.length <= 600) {
+                    val lower = txt.lowercase()
+                    if (!timeLikeRegex.matches(txt) && lower !in ignoreLabels && !lower.startsWith("last seen")) {
+                        val rect = Rect()
+                        node.getBoundsInScreen(rect)
+                        if (rect.top >= minY && rect.bottom <= maxY && rect.height() > 16) {
+                            candidates.add(MsgCandidate(txt, rect.bottom))
+                        }
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { stack.add(it) }
+            }
+        }
+
+        val latest = candidates.maxByOrNull { it.bottomY }
+            ?: return AccessibilityActionResult(false, "No visible message found on this screen.")
+        // Prefix clearly as content so user hears message text only
+        return AccessibilityActionResult(true, latest.text)
+    }
+
+    /**
+     * Attempts to find and open a chat row matching contactQuery inside a messaging app.
+     */
+    suspend fun openChatByName(contactQuery: String): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) return AccessibilityActionResult(false, safety.reason)
+        val directMatches = AccessibilityNodeFinder.findNodeByQuery(rootInActiveWindow, contactQuery)
+        if (directMatches.isNotEmpty()) {
+            val top = directMatches.first()
+            val clickable = AccessibilityNodeFinder.findClickableAncestorOrSelf(top.first.node)
+            val ok = clickNodeOrCoordinates(clickable, top.first.bounds)
+            return AccessibilityActionResult(
+                ok,
+                if (ok) "Opened chat with ${top.first.label.ifBlank { contactQuery }}" else "Could not open chat with $contactQuery."
+            )
+        }
+        // Try searching inside the app if the chat isn't currently visible
+        val searchRes = searchInApp(contactQuery)
+        if (!searchRes.success) {
+            return AccessibilityActionResult(false, "Could not find chat for \"$contactQuery\".")
+        }
+        delay(650L)
+        val afterMatches = AccessibilityNodeFinder.findNodeByQuery(rootInActiveWindow, contactQuery)
+        val best = afterMatches.firstOrNull()
+            ?: return AccessibilityActionResult(false, "No chat matching \"$contactQuery\" appeared.")
+        val clickable = AccessibilityNodeFinder.findClickableAncestorOrSelf(best.first.node)
+        val ok = clickNodeOrCoordinates(clickable, best.first.bounds)
+        return AccessibilityActionResult(
+            ok,
+            if (ok) "Opened chat with ${best.first.label.ifBlank { contactQuery }}" else "Could not open chat with $contactQuery."
+        )
+    }
+
+    /**
+     * Types a draft reply into the active chat input box WITHOUT clicking Send.
+     */
+    fun draftMessageInChat(message: String): AccessibilityActionResult {
+        return typeText(message, targetNumber = null)
+    }
+
+    /**
+     * Taps the Send button on screen — MUST only be called after explicit verified user confirmation.
+     */
+    fun tapSendButtonConfirmed(): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) return AccessibilityActionResult(false, safety.reason)
+        val root = rootInActiveWindow ?: return AccessibilityActionResult(false, "No active chat window.")
+        val sendHints = listOf("send", "भेजें", "بھیجیں")
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < 400) {
+            val n = stack.removeFirst()
+            visited++
+            val desc = "${n.contentDescription?.toString().orEmpty()} ${n.text?.toString().orEmpty()}".lowercase().trim()
+            if (n.isVisibleToUser && sendHints.any { desc == it || desc.startsWith("$it ") }) {
+                val clickable = AccessibilityNodeFinder.findClickableAncestorOrSelf(n)
+                val rect = Rect()
+                clickable.getBoundsInScreen(rect)
+                val ok = clickNodeOrCoordinates(clickable, rect)
+                return AccessibilityActionResult(ok, if (ok) "Message sent." else "Could not tap Send button.")
+            }
+            for (i in 0 until n.childCount) {
+                n.getChild(i)?.let { stack.add(it) }
+            }
+        }
+        return AccessibilityActionResult(false, "Send button not found. Tap Send manually if needed.")
     }
 
     /**

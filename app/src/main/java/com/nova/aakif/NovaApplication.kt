@@ -9,12 +9,17 @@ import com.nova.aakif.actions.DeviceActionExecutor
 import com.nova.aakif.actions.SystemSettingsController
 import com.nova.aakif.data.local.NovaDatabase
 import com.nova.aakif.data.local.NovaPreferences
+import com.nova.aakif.data.local.UserDictionaryStore
+import com.nova.aakif.data.model.MIXED_LANGUAGE_CODE
 import com.nova.aakif.data.repository.CommandConfigRepository
 import com.nova.aakif.data.repository.HistoryRepository
 import com.nova.aakif.data.repository.LanguagePackRepository
+import com.nova.aakif.update.UpdateCheckWorker
+import com.nova.aakif.update.UpdateManager
 import com.nova.aakif.voice.AndroidSpeechRecognizerBridge
 import com.nova.aakif.voice.NovaTtsManager
 import com.nova.aakif.voice.NovaVoiceCoordinator
+import com.nova.aakif.voice.OnDeviceGemmaEngine
 import com.nova.aakif.voice.SherpaIndicAsrEngine
 import com.nova.aakif.voice.SileroVadEngine
 import com.nova.aakif.voice.SpeakerVerificationEngine
@@ -29,6 +34,7 @@ class NovaApplication : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val preferences by lazy { NovaPreferences(this) }
+    val userDictionaryStore by lazy { UserDictionaryStore(this) }
     val database by lazy { NovaDatabase.getInstance(this) }
     val historyRepository by lazy { HistoryRepository(database.commandHistoryDao()) }
     val commandConfigRepository by lazy { CommandConfigRepository(this) }
@@ -37,10 +43,14 @@ class NovaApplication : Application() {
     val voskEngine by lazy { VoskWakeWordEngine(languagePackRepository, sileroVadEngine) }
     val sherpaEngine by lazy { SherpaIndicAsrEngine(languagePackRepository, sileroVadEngine) }
     val speakerEngine by lazy { SpeakerVerificationEngine(this, languagePackRepository) }
+    val gemmaEngine by lazy { OnDeviceGemmaEngine(this) }
+    val updateManager by lazy { UpdateManager(this, preferences) }
     val androidSpeechBridge by lazy { AndroidSpeechRecognizerBridge(this) }
     val ttsManager by lazy { NovaTtsManager(this) }
     val systemSettingsController by lazy { SystemSettingsController(this) }
-    val actionExecutor by lazy { DeviceActionExecutor(this, preferences, systemSettingsController) }
+    val actionExecutor by lazy {
+        DeviceActionExecutor(this, preferences, systemSettingsController, userDictionaryStore)
+    }
     val voiceCoordinator by lazy {
         NovaVoiceCoordinator(
             context = this,
@@ -53,7 +63,9 @@ class NovaApplication : Application() {
             speakerEngine = speakerEngine,
             androidSpeechBridge = androidSpeechBridge,
             ttsManager = ttsManager,
-            actionExecutor = actionExecutor
+            actionExecutor = actionExecutor,
+            userDictionaryStore = userDictionaryStore,
+            gemmaEngine = gemmaEngine
         )
     }
 
@@ -63,6 +75,8 @@ class NovaApplication : Application() {
         appScope.launch {
             commandConfigRepository.ensureSeededAndLoadAll()
             languagePackRepository.refreshAllStatuses()
+            val s = preferences.current()
+            UpdateCheckWorker.scheduleDaily(this@NovaApplication, s.autoUpdateEnabled)
             preloadActiveModels()
         }
     }
@@ -76,7 +90,10 @@ class NovaApplication : Application() {
         if (languagePackRepository.isVoskInstalled(s.voskVariant)) {
             runCatching { voskEngine.preload(s.voskVariant) }
         }
-        if (s.activeSpeechLanguage != "en" &&
+        sherpaEngine.setPreferredMixedVariant(s.mixedAsrVariant)
+        if (s.activeSpeechLanguage == MIXED_LANGUAGE_CODE) {
+            runCatching { sherpaEngine.preload(MIXED_LANGUAGE_CODE) }
+        } else if (s.activeSpeechLanguage != "en" &&
             languagePackRepository.getSherpaModelPaths(s.activeSpeechLanguage) != null
         ) {
             runCatching { sherpaEngine.preload(s.activeSpeechLanguage) }
@@ -111,6 +128,7 @@ class NovaApplication : Application() {
         sherpaEngine.release()
         speakerEngine.release()
         sileroVadEngine.release()
+        gemmaEngine.release()
         ttsManager.shutdown()
     }
 

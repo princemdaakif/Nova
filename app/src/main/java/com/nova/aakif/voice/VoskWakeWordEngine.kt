@@ -109,30 +109,31 @@ class VoskWakeWordEngine(
     }
 
     /**
-     * Listens continuously for the wake word, skipping silence via VAD and keeping
-     * a rolling 2.2-second PCM buffer so speaker verification can verify the wake-word voice.
+     * Listens continuously for the wake word (e.g. "Hey Nova" or "Nova"), skipping silence via VAD
+     * and keeping a rolling PCM buffer so speaker verification can verify the owner's voice.
+     *
+     * Supports single-sentence wake + command like "Nova, WhatsApp kholo" WITHOUT waiting for a beep:
+     * once the wake phrase is heard, Vosk keeps collecting speech until [pauseTimeoutMs] of silence
+     * and passes both the full audio buffer and any trailing [inlineCommand] to [onWakeDetected].
      */
     @SuppressLint("MissingPermission")
     suspend fun listenForWakeWord(
         wakePhrase: String,
         variant: VoskVariant,
         vadSensitivity: Float = 0.50f,
-        onWakeDetected: suspend (wakeAudioSamples: FloatArray) -> Unit
+        pauseTimeoutMs: Long = 1400L,
+        shouldPause: () -> Boolean = { false },
+        onWakeDetected: suspend (wakeAudioSamples: FloatArray, inlineCommand: String) -> Unit
     ) = withContext(Dispatchers.IO) {
         val model = ensureModelLoaded(variant) ?: return@withContext
         val normalizedWake = wakePhrase.trim().lowercase().replace(Regex("\\s+"), " ")
         if (normalizedWake.isEmpty()) return@withContext
 
-        vadEngine.prepare(vadSensitivity, 1500L)
+        vadEngine.prepare(vadSensitivity, pauseTimeoutMs)
         vadEngine.reset()
 
-        val vocabCheck = checkWakeWordVocabulary(normalizedWake, variant)
-        val recognizer = if (vocabCheck.allWordsInVocabulary) {
-            val grammar = "[\"$normalizedWake\", \"[unk]\"]"
-            Recognizer(model, 16000.0f, grammar)
-        } else {
-            Recognizer(model, 16000.0f)
-        }
+        // Use full recognizer (no restrictive grammar) so trailing commands like "Nova, WhatsApp kholo" are captured in one breath.
+        val recognizer = Recognizer(model, 16000.0f)
 
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
@@ -156,16 +157,24 @@ class VoskWakeWordEngine(
         }
 
         val buffer = ShortArray(1536)
-        val ringMax = sampleRate * 2 + (sampleRate / 5) // 2.2s rolling buffer
+        val ringMax = sampleRate * 3 // 3s rolling pre-trigger buffer
         val ring = FloatArray(ringMax)
         var ringWriteIdx = 0
         var ringFilled = false
         var ambientRms = 0.008f
         var lastTriggerMs = 0L
 
+        var capturingTail = false
+        var tailStartMs = 0L
+        var lastSpeechMs = 0L
+        val tailAudio = ArrayList<Float>(sampleRate * 6)
+        var lastSeenText = ""
+
         try {
             recorder.startRecording()
             while (currentCoroutineContext().isActive) {
+                if (shouldPause()) break
+
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read <= 0) continue
 
@@ -175,34 +184,81 @@ class VoskWakeWordEngine(
                     val f = buffer[i] / 32768.0f
                     floats[i] = f
                     sumSq += f.toDouble() * f.toDouble()
-                    ring[ringWriteIdx] = f
-                    ringWriteIdx++
-                    if (ringWriteIdx >= ringMax) {
-                        ringWriteIdx = 0
-                        ringFilled = true
+                    if (capturingTail) {
+                        tailAudio.add(f)
+                    } else {
+                        ring[ringWriteIdx] = f
+                        ringWriteIdx++
+                        if (ringWriteIdx >= ringMax) {
+                            ringWriteIdx = 0
+                            ringFilled = true
+                        }
                     }
                 }
                 val rms = sqrt(sumSq / read.coerceAtLeast(1)).toFloat()
                 val speech = vadEngine.isSpeechChunk(floats, vadSensitivity, ambientRms)
-                if (!speech) {
+                val now = System.currentTimeMillis()
+                if (speech) {
+                    lastSpeechMs = now
+                } else if (!capturingTail) {
                     ambientRms = (ambientRms * 0.90f) + (rms * 0.10f)
                 }
 
                 val isFinal = recognizer.acceptWaveForm(buffer, read)
                 val jsonText = if (isFinal) recognizer.result else recognizer.partialResult
                 val key = if (isFinal) "text" else "partial"
-                val spoken = extractJsonField(jsonText, key).lowercase()
+                val spoken = extractJsonField(jsonText, key)
+                if (spoken.isNotBlank()) lastSeenText = spoken
 
-                if (spoken.contains(normalizedWake)) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastTriggerMs > 1800L) {
+                if (!capturingTail) {
+                    val (matchedWake, _) = ContinuousSessionHelper.extractWakeAndCommand(spoken, normalizedWake)
+                    val containsWake = matchedWake || spoken.lowercase().contains(normalizedWake)
+                    if (containsWake && (now - lastTriggerMs > 1800L)) {
+                        capturingTail = true
+                        tailStartMs = now
+                        lastSpeechMs = now
+                        tailAudio.clear()
+                        val preClip = snapshotRing(ring, ringWriteIdx, ringFilled)
+                        preClip.forEach { tailAudio.add(it) }
+                        if (isFinal) {
+                            val (_, inlineCmd) = ContinuousSessionHelper.extractWakeAndCommand(spoken, normalizedWake)
+                            val finalInline = if (matchedWake) inlineCmd else spoken.lowercase()
+                                .substringAfter(normalizedWake, "").trim()
+                            lastTriggerMs = now
+                            capturingTail = false
+                            val fullAudio = tailAudio.toFloatArray()
+                            recorder.stop()
+                            onWakeDetected(fullAudio, finalInline)
+                            recognizer.finalResult
+                            lastSeenText = ""
+                            vadEngine.reset()
+                            if (currentCoroutineContext().isActive && !shouldPause()) {
+                                recorder.startRecording()
+                            }
+                        }
+                    }
+                } else {
+                    val silentFor = now - lastSpeechMs
+                    val elapsedTail = now - tailStartMs
+                    val waitMs = if (lastSeenText.split(Regex("\\s+")).size > 2) pauseTimeoutMs else 850L
+                    if (isFinal || silentFor >= waitMs || elapsedTail >= 8500L) {
+                        val finalSpoken = if (isFinal && spoken.isNotBlank()) {
+                            spoken
+                        } else {
+                            extractJsonField(recognizer.finalResult, "text").ifBlank { lastSeenText }
+                        }
+                        val (matchedWake, inlineCmd) = ContinuousSessionHelper.extractWakeAndCommand(finalSpoken, normalizedWake)
+                        val finalInline = if (matchedWake) inlineCmd else finalSpoken.lowercase()
+                            .substringAfter(normalizedWake, "").trim()
                         lastTriggerMs = now
-                        val wakeClip = snapshotRing(ring, ringWriteIdx, ringFilled)
+                        capturingTail = false
+                        val fullAudio = tailAudio.toFloatArray()
+                        tailAudio.clear()
+                        lastSeenText = ""
                         recorder.stop()
-                        onWakeDetected(wakeClip)
-                        recognizer.finalResult
+                        onWakeDetected(fullAudio, finalInline)
                         vadEngine.reset()
-                        if (currentCoroutineContext().isActive) {
+                        if (currentCoroutineContext().isActive && !shouldPause()) {
                             recorder.startRecording()
                         }
                     }

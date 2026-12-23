@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.StatFs
 import com.nova.aakif.data.model.LanguageCatalog
 import com.nova.aakif.data.model.LanguageInfo
+import com.nova.aakif.data.model.MixedAsrModelVariant
 import com.nova.aakif.data.model.PackStatus
 import com.nova.aakif.data.model.SileroVadModelInfo
 import com.nova.aakif.data.model.SpeakerModelVariant
@@ -34,6 +35,13 @@ data class InstalledModelPaths(
     val tokensFile: File
 )
 
+data class InstalledWhisperPaths(
+    val encoderFile: File,
+    val decoderFile: File,
+    val tokensFile: File,
+    val variant: MixedAsrModelVariant
+)
+
 class LanguagePackRepository(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
@@ -62,6 +70,10 @@ class LanguagePackRepository(private val context: Context) {
         File(modelsRoot, "vad").apply { mkdirs() }
     }
 
+    private val whisperRoot: File by lazy {
+        File(modelsRoot, "whisper").apply { mkdirs() }
+    }
+
     private val _packStatuses = MutableStateFlow<Map<String, PackStatus>>(emptyMap())
     val packStatuses: StateFlow<Map<String, PackStatus>> = _packStatuses.asStateFlow()
 
@@ -70,6 +82,9 @@ class LanguagePackRepository(private val context: Context) {
 
     private val _speakerStatuses = MutableStateFlow<Map<String, PackStatus>>(emptyMap())
     val speakerStatuses: StateFlow<Map<String, PackStatus>> = _speakerStatuses.asStateFlow()
+
+    private val _mixedStatuses = MutableStateFlow<Map<String, PackStatus>>(emptyMap())
+    val mixedStatuses: StateFlow<Map<String, PackStatus>> = _mixedStatuses.asStateFlow()
 
     private val _vadStatus = MutableStateFlow<PackStatus>(PackStatus.NotInstalled)
     val vadStatus: StateFlow<PackStatus> = _vadStatus.asStateFlow()
@@ -121,6 +136,17 @@ class LanguagePackRepository(private val context: Context) {
         if (curVad !is PackStatus.Downloading && curVad !is PackStatus.Verifying) {
             _vadStatus.value = inspectOnnxFileStatus(getSileroVadFile(), SileroVadModelInfo.EXPECTED_BYTES)
         }
+
+        val mixedMap = linkedMapOf<String, PackStatus>()
+        for (variant in MixedAsrModelVariant.entries) {
+            val existing = _mixedStatuses.value[variant.id]
+            if (existing is PackStatus.Downloading || existing is PackStatus.Verifying) {
+                mixedMap[variant.id] = existing
+                continue
+            }
+            mixedMap[variant.id] = inspectWhisperStatus(variant)
+        }
+        _mixedStatuses.value = mixedMap
     }
 
     private fun inspectSherpaPackStatus(lang: LanguageInfo): PackStatus {
@@ -567,6 +593,132 @@ class LanguagePackRepository(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    fun getMixedModelDir(variant: MixedAsrModelVariant): File =
+        File(whisperRoot, variant.repoFolder)
+
+    fun getValidWhisperPaths(variant: MixedAsrModelVariant): InstalledWhisperPaths? {
+        val dir = getMixedModelDir(variant)
+        val enc = File(dir, variant.encoderFile)
+        val dec = File(dir, variant.decoderFile)
+        val tok = File(dir, variant.tokensFile)
+        val ok = isOnnxFileValid(enc, variant.expectedEncoderBytes) &&
+            isOnnxFileValid(dec, variant.expectedDecoderBytes) &&
+            tok.exists() && tok.length() > 10_000L
+        return if (ok) InstalledWhisperPaths(enc, dec, tok, variant) else null
+    }
+
+    fun pickBestInstalledMixedVariant(preferred: MixedAsrModelVariant): MixedAsrModelVariant? {
+        if (getValidWhisperPaths(preferred) != null) return preferred
+        return listOf(
+            MixedAsrModelVariant.HINGLISH_APEX,
+            MixedAsrModelVariant.HINGLISH_SWIFT,
+            MixedAsrModelVariant.WHISPER_MULTILINGUAL_APEX,
+            MixedAsrModelVariant.WHISPER_MULTILINGUAL_SWIFT
+        ).firstOrNull { getValidWhisperPaths(it) != null }
+    }
+
+    suspend fun downloadMixedAsrPack(variant: MixedAsrModelVariant): Result<Unit> = withContext(Dispatchers.IO) {
+        if (activeJobs[variant.id]?.isActive == true) return@withContext Result.success(Unit)
+        val requiredBytes = variant.totalDownloadBytes + (40L * 1024L * 1024L)
+        val freeBytes = availableInternalBytes()
+        if (freeBytes > 0L && freeBytes < requiredBytes) {
+            val msg = "Low storage: need ${formatByteSize(requiredBytes)}, only ${formatByteSize(freeBytes)} free."
+            updateMixedStatus(variant.id, PackStatus.Error(msg))
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+
+        val job = coroutineScope {
+            launch {
+                val dir = getMixedModelDir(variant).apply { mkdirs() }
+                val enc = File(dir, variant.encoderFile)
+                val dec = File(dir, variant.decoderFile)
+                val tok = File(dir, variant.tokensFile)
+                val tmpEnc = File(dir, "${variant.encoderFile}.tmp")
+                val tmpDec = File(dir, "${variant.decoderFile}.tmp")
+                val tmpTok = File(dir, "${variant.tokensFile}.tmp")
+
+                try {
+                    val totalAll = variant.totalDownloadBytes
+                    updateMixedStatus(variant.id, PackStatus.Downloading(0.01f, 0L, totalAll))
+
+                    downloadFileWithProgress(variant.tokensUrl, tmpTok) { read, _ ->
+                        ensureActive()
+                        updateMixedStatus(variant.id, PackStatus.Downloading(0.02f, read, totalAll))
+                    }
+                    replaceAtomically(tmpTok, tok)
+
+                    downloadFileWithProgress(variant.encoderUrl, tmpEnc) { read, _ ->
+                        ensureActive()
+                        val done = variant.expectedTokensBytes + read
+                        updateMixedStatus(
+                            variant.id,
+                            PackStatus.Downloading((done.toFloat() / totalAll.toFloat()).coerceIn(0f, 0.99f), done, totalAll)
+                        )
+                    }
+                    replaceAtomically(tmpEnc, enc)
+
+                    downloadFileWithProgress(variant.decoderUrl, tmpDec) { read, _ ->
+                        ensureActive()
+                        val done = variant.expectedTokensBytes + variant.expectedEncoderBytes + read
+                        updateMixedStatus(
+                            variant.id,
+                            PackStatus.Downloading((done.toFloat() / totalAll.toFloat()).coerceIn(0f, 0.99f), done, totalAll)
+                        )
+                    }
+                    replaceAtomically(tmpDec, dec)
+
+                    updateMixedStatus(variant.id, PackStatus.Verifying("Verifying ${variant.displayName}..."))
+                    if (getValidWhisperPaths(variant) == null) {
+                        dir.deleteRecursively()
+                        throw IllegalStateException("Verification failed for ${variant.displayName}.")
+                    }
+                    updateMixedStatus(
+                        variant.id,
+                        PackStatus.Installed(enc.length() + dec.length() + tok.length(), verified = true)
+                    )
+                } catch (e: CancellationException) {
+                    tmpEnc.delete(); tmpDec.delete(); tmpTok.delete()
+                    updateMixedStatus(variant.id, PackStatus.NotInstalled)
+                    throw e
+                } catch (e: Exception) {
+                    tmpEnc.delete(); tmpDec.delete(); tmpTok.delete()
+                    updateMixedStatus(variant.id, PackStatus.Error(e.message ?: "Download failed"))
+                    throw e
+                }
+            }
+        }
+        activeJobs[variant.id] = job
+        return@withContext runCatching {
+            job.join()
+            val status = _mixedStatuses.value[variant.id]
+            if (status is PackStatus.Error) throw IllegalStateException(status.message)
+        }.also { activeJobs.remove(variant.id) }
+    }
+
+    suspend fun deleteMixedAsrPack(variant: MixedAsrModelVariant) = withContext(Dispatchers.IO) {
+        activeJobs.remove(variant.id)?.cancel()
+        getMixedModelDir(variant).deleteRecursively()
+        updateMixedStatus(variant.id, PackStatus.NotInstalled)
+    }
+
+    private fun inspectWhisperStatus(variant: MixedAsrModelVariant): PackStatus {
+        val dir = getMixedModelDir(variant)
+        if (!dir.exists()) return PackStatus.NotInstalled
+        val enc = File(dir, variant.encoderFile)
+        val dec = File(dir, variant.decoderFile)
+        val tok = File(dir, variant.tokensFile)
+        if (!enc.exists() && !dec.exists()) return PackStatus.NotInstalled
+        val size = enc.length() + dec.length() + tok.length()
+        return PackStatus.Installed(sizeBytes = size, verified = getValidWhisperPaths(variant) != null)
+    }
+
+    private fun replaceAtomically(tmp: File, dest: File) {
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
+        }
+    }
+
     private fun updateSherpaStatus(code: String, status: PackStatus) {
         _packStatuses.value = _packStatuses.value + (code to status)
     }
@@ -577,5 +729,9 @@ class LanguagePackRepository(private val context: Context) {
 
     private fun updateSpeakerStatus(id: String, status: PackStatus) {
         _speakerStatuses.value = _speakerStatuses.value + (id to status)
+    }
+
+    private fun updateMixedStatus(id: String, status: PackStatus) {
+        _mixedStatuses.value = _mixedStatuses.value + (id to status)
     }
 }

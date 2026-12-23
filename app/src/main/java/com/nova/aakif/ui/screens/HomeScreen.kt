@@ -597,6 +597,27 @@ private fun MicHeroCard(
                 }
             }
 
+            if (voiceState.isPausedForCall || voiceState.isSessionActive) {
+                val pillText = if (voiceState.isPausedForCall) {
+                    "Listening paused during phone call"
+                } else {
+                    "Session active • ${voiceState.sessionSecondsRemaining}s (say \"bas\" to stop)"
+                }
+                val isCall = voiceState.isPausedForCall
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isCall) NovaWarning.copy(alpha = 0.16f) else NovaSuccess.copy(alpha = 0.15f),
+                    modifier = Modifier.testTag("home_session_badge")
+                ) {
+                    Text(
+                        text = pillText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isCall) NovaWarning else NovaSuccess,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
             // Foreground Wake Word Service control
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -62,11 +62,15 @@ import com.nova.aakif.data.model.PackStatus
 import com.nova.aakif.ui.i18n.UiStrings
 import com.nova.aakif.ui.theme.NovaSuccess
 import com.nova.aakif.ui.theme.NovaWarning
+import com.nova.aakif.update.UpdateUiState
 import com.nova.aakif.voice.VoiceProfileSummary
 import com.nova.aakif.voice.WakeWordVocabResult
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 
 @Composable
@@ -85,9 +89,16 @@ fun SettingsScreen(
     onToggleStartOnBoot: (Boolean) -> Unit,
     onVadSensitivityChanged: (Float) -> Unit,
     onPauseTimeoutChanged: (Long) -> Unit,
+    onToggleContinuousSession: (Boolean) -> Unit,
+    onSessionTimeoutChanged: (Int) -> Unit,
     onDownloadVad: () -> Unit,
     onUnloadUnusedModels: () -> Unit,
     onOpenVoiceLock: () -> Unit,
+    onOpenMyWords: () -> Unit,
+    updateState: UpdateUiState,
+    configuredRepo: String,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onCheckUpdatesNow: () -> Unit,
     onOpenCommandJsonEditor: (String) -> Unit,
     onOpenSetupChecklist: () -> Unit,
     modifier: Modifier = Modifier
@@ -229,6 +240,35 @@ fun SettingsScreen(
             }
         }
 
+        // My Words & Dakhni Dictionary Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.MenuBook, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("My Words & Dakhni", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = "Map family nicknames (like Abba, Ammi) to contacts, add your own Dakhni phrases, and review remembered corrections.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenMyWords,
+                        modifier = Modifier.testTag("open_my_words_button")
+                    ) {
+                        Text("Manage My Words")
+                    }
+                }
+            }
+        }
+
         // Speech & Speed (VAD Sensitivity, Pause Time, RAM Unload)
         item {
             Card(
@@ -308,6 +348,59 @@ fun SettingsScreen(
                             text = loadedRamSummary,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+            }
+        }
+
+        // Continuous Listening Session Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Continuous Listening", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Stay in session after opening apps",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = settings.continuousSessionEnabled,
+                            onCheckedChange = onToggleContinuousSession,
+                            modifier = Modifier.testTag("switch_continuous_session")
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Session Silence Timeout: ${settings.sessionTimeoutSeconds}s",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = "Say \"bas\", \"stop\", or \"band karo\" to end early. Auto-ends when screen locks and pauses during phone calls.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = settings.sessionTimeoutSeconds.toFloat(),
+                            onValueChange = { onSessionTimeoutChanged(it.toInt()) },
+                            valueRange = 10f..120f,
+                            steps = 10,
+                            enabled = settings.continuousSessionEnabled,
+                            modifier = Modifier.testTag("slider_session_timeout")
                         )
                     }
                 }
@@ -465,6 +558,89 @@ fun SettingsScreen(
             }
         }
 
+        // In-App Updates Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("In-App Updates", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = if (configuredRepo.isNotBlank()) {
+                            "Installed: v${BuildConfig.VERSION_NAME} • Source: $configuredRepo (signature verified before install)."
+                        } else {
+                            "Installed: v${BuildConfig.VERSION_NAME} • GitHub repository not set in this build. Push via GitHub Actions to enable updates."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Auto update (daily check)", style = MaterialTheme.typography.bodyLarge)
+                        Switch(
+                            checked = settings.autoUpdateEnabled,
+                            onCheckedChange = onToggleAutoUpdate,
+                            modifier = Modifier.testTag("switch_auto_update")
+                        )
+                    }
+                    when (updateState) {
+                        is UpdateUiState.Idle -> Unit
+                        is UpdateUiState.Checking -> {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text("Checking latest GitHub release...", style = MaterialTheme.typography.labelMedium)
+                        }
+                        is UpdateUiState.UpToDate -> {
+                            Text(
+                                "Up to date (v${updateState.currentVersion}).",
+                                color = NovaSuccess,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        is UpdateUiState.Downloading -> {
+                            LinearProgressIndicator(
+                                progress = { updateState.progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                "Downloading Nova v${updateState.version} (${(updateState.progress * 100).toInt()}%)...",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                        is UpdateUiState.Installing -> {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text("Verifying signature & installing v${updateState.version}...", style = MaterialTheme.typography.labelMedium)
+                        }
+                        is UpdateUiState.ReadyPrompt -> {
+                            Text(updateState.message, color = NovaWarning, style = MaterialTheme.typography.bodySmall)
+                        }
+                        is UpdateUiState.Unavailable -> {
+                            Text(updateState.message, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
+                        is UpdateUiState.Error -> {
+                            Text(updateState.message, color = NovaWarning, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onCheckUpdatesNow,
+                        enabled = updateState !is UpdateUiState.Checking && updateState !is UpdateUiState.Downloading,
+                        modifier = Modifier.testTag("check_updates_button")
+                    ) {
+                        Text("Check now")
+                    }
+                }
+            }
+        }
+
         // About & Privacy Section
         item {
             Card(
@@ -505,7 +681,7 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("about_author_credit")
                     )
                     Text(
-                        text = "Nova v${BuildConfig.VERSION_NAME} • Offline ASR: sherpa-onnx (AI4Bharat IndicConformer int8 via NiranjanYadavIN/indicconformer-sherpa-onnx) & Alpha Cephei Vosk.",
+                        text = "Nova v${BuildConfig.VERSION_NAME} • Offline ASR: sherpa-onnx (AI4Bharat IndicConformer, Oriserve Hinglish Whisper & OpenAI Whisper multilingual via NiranjanYadavIN/indicconformer-sherpa-onnx), Alpha Cephei Vosk & optional MediaPipe Gemma.",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.outline
                     )

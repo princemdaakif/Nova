@@ -80,6 +80,87 @@ object SileroVadModelInfo {
     const val EXPECTED_BYTES = 643_854L
 }
 
+enum class MixedAsrModelVariant(
+    val id: String,
+    val displayName: String,
+    val repoFolder: String,
+    val decoderFile: String,
+    val encoderFile: String,
+    val tokensFile: String,
+    val expectedDecoderBytes: Long,
+    val expectedEncoderBytes: Long,
+    val expectedTokensBytes: Long,
+    val whisperLanguageHint: String,
+    val benchmarkNote: String
+) {
+    HINGLISH_SWIFT(
+        id = "mixed-hi-hinglish-swift",
+        displayName = "Hinglish Swift (Whisper-base, Recommended)",
+        repoFolder = "hi-hinglish-swift",
+        decoderFile = "decoder.int8.onnx",
+        encoderFile = "encoder.int8.onnx",
+        tokensFile = "tokens.txt",
+        expectedDecoderBytes = 130_781_044L,
+        expectedEncoderBytes = 29_122_029L,
+        expectedTokensBytes = 816_730L,
+        whisperLanguageHint = "hi",
+        benchmarkNote = "Oriserve code-switched Hinglish fine-tune; outputs Romanized English+Hindi+Urdu/Dakhni. Published WER: 35.1% FLEURS / 65.2% Indic-Voices."
+    ),
+    HINGLISH_APEX(
+        id = "mixed-hi-hinglish-apex",
+        displayName = "Hinglish Apex (Whisper Turbo, High Accuracy)",
+        repoFolder = "hi-hinglish-apex",
+        decoderFile = "decoder.int8.onnx",
+        encoderFile = "encoder.int8.onnx",
+        tokensFile = "tokens.txt",
+        expectedDecoderBytes = 361_153_351L,
+        expectedEncoderBytes = 674_716_505L,
+        expectedTokensBytes = 816_730L,
+        whisperLanguageHint = "hi",
+        benchmarkNote = "Oriserve Whisper Large-V3 Turbo Hinglish fine-tune; best for noisy mixed speech. Published WER: 29.8% FLEURS / 47.6% Indic-Voices."
+    ),
+    WHISPER_MULTILINGUAL_SWIFT(
+        id = "mixed-whisper-multilingual-swift",
+        displayName = "Whisper Multilingual Swift (Small, Auto-Detect)",
+        repoFolder = "whisper-multilingual-swift",
+        decoderFile = "decoder.int8.onnx",
+        encoderFile = "encoder.int8.onnx",
+        tokensFile = "tokens.txt",
+        expectedDecoderBytes = 262_434_151L,
+        expectedEncoderBytes = 112_445_386L,
+        expectedTokensBytes = 816_730L,
+        whisperLanguageHint = "",
+        benchmarkNote = "OpenAI Whisper-small multilingual int8; handles English, Urdu, and Hindi scripts with auto-detect."
+    ),
+    WHISPER_MULTILINGUAL_APEX(
+        id = "mixed-whisper-multilingual-apex",
+        displayName = "Whisper Multilingual Apex (Large-V3 Turbo)",
+        repoFolder = "whisper-multilingual-apex",
+        decoderFile = "decoder.int8.onnx",
+        encoderFile = "encoder.int8.onnx",
+        tokensFile = "tokens.txt",
+        expectedDecoderBytes = 361_152_887L,
+        expectedEncoderBytes = 674_716_477L,
+        expectedTokensBytes = 816_730L,
+        whisperLanguageHint = "",
+        benchmarkNote = "OpenAI Whisper Large-V3 Turbo multilingual int8; highest multilingual script accuracy on larger-RAM phones."
+    );
+
+    val totalDownloadBytes: Long
+        get() = expectedDecoderBytes + expectedEncoderBytes + expectedTokensBytes
+
+    val encoderUrl: String
+        get() = "${LanguageCatalog.HF_REPO_BASE}/$repoFolder/$encoderFile"
+
+    val decoderUrl: String
+        get() = "${LanguageCatalog.HF_REPO_BASE}/$repoFolder/$decoderFile"
+
+    val tokensUrl: String
+        get() = "${LanguageCatalog.HF_REPO_BASE}/$repoFolder/$tokensFile"
+}
+
+const val MIXED_LANGUAGE_CODE = "mixed"
+
 sealed interface PackStatus {
     data object NotInstalled : PackStatus
     data class Downloading(val progress: Float, val bytesRead: Long, val totalBytes: Long) : PackStatus

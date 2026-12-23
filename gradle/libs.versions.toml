@@ -42,6 +42,8 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 voskAndroid = "0.3.75"
 biometric = "1.4.0"
+workRuntimeKtx = "2.12.0"
+mediapipeTasksGenai = "0.10.35"
 
 
 [libraries]
@@ -98,6 +100,8 @@ androidx-credentials-play-services = { group = "androidx.credentials", name = "c
 googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
 vosk-android = { group = "com.alphacephei", name = "vosk-android", version.ref = "voskAndroid" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtx" }
+mediapipe-tasks-genai = { group = "com.google.mediapipe", name = "tasks-genai", version.ref = "mediapipeTasksGenai" }
 
 
 [plugins]

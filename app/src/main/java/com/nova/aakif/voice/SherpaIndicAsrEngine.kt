@@ -9,6 +9,9 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.nova.aakif.data.model.MIXED_LANGUAGE_CODE
+import com.nova.aakif.data.model.MixedAsrModelVariant
 import com.nova.aakif.data.repository.LanguagePackRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -21,6 +24,15 @@ data class CapturedSpeechResult(
     val text: String,
     val audioSamples: FloatArray = FloatArray(0),
     val sampleRate: Int = 16000
+)
+
+data class ModelComparisonResult(
+    val modelKey: String,
+    val label: String,
+    val transcript: String,
+    val elapsedMs: Long,
+    val success: Boolean,
+    val error: String = ""
 )
 
 class SherpaIndicAsrEngine(
@@ -47,25 +59,71 @@ class SherpaIndicAsrEngine(
         }
     }
 
+    @Volatile
+    private var activeMixedVariant: MixedAsrModelVariant = MixedAsrModelVariant.HINGLISH_SWIFT
+
+    fun setPreferredMixedVariant(variant: MixedAsrModelVariant) {
+        if (activeMixedVariant != variant) {
+            activeMixedVariant = variant
+            if (loadedLanguageCode == MIXED_LANGUAGE_CODE) {
+                release()
+            }
+        }
+    }
+
     @Synchronized
     private fun getOrCreateRecognizer(languageCode: String): OfflineRecognizer? {
         if (recognizer != null && loadedLanguageCode == languageCode) {
             return recognizer
         }
-        val paths = packRepository.getSherpaModelPaths(languageCode) ?: return null
         recognizer?.release()
         recognizer = null
         loadedLanguageCode = null
 
-        val modelConfig = OfflineModelConfig(
-            nemo = OfflineNemoEncDecCtcModelConfig(
-                model = paths.modelFile.absolutePath
-            ),
-            tokens = paths.tokensFile.absolutePath,
-            numThreads = 2,
-            provider = "cpu",
-            debug = false
-        )
+        val modelConfig = if (languageCode == MIXED_LANGUAGE_CODE) {
+            val picked = packRepository.pickBestInstalledMixedVariant(activeMixedVariant) ?: return null
+            val paths = packRepository.getValidWhisperPaths(picked) ?: return null
+            OfflineModelConfig(
+                whisper = OfflineWhisperModelConfig(
+                    encoder = paths.encoderFile.absolutePath,
+                    decoder = paths.decoderFile.absolutePath,
+                    language = picked.whisperLanguageHint,
+                    task = "transcribe",
+                    tailPaddings = -1
+                ),
+                tokens = paths.tokensFile.absolutePath,
+                numThreads = 2,
+                provider = "cpu",
+                debug = false
+            )
+        } else if (languageCode.startsWith("mixed-")) {
+            val variant = MixedAsrModelVariant.entries.firstOrNull { it.id == languageCode } ?: return null
+            val paths = packRepository.getValidWhisperPaths(variant) ?: return null
+            OfflineModelConfig(
+                whisper = OfflineWhisperModelConfig(
+                    encoder = paths.encoderFile.absolutePath,
+                    decoder = paths.decoderFile.absolutePath,
+                    language = variant.whisperLanguageHint,
+                    task = "transcribe",
+                    tailPaddings = -1
+                ),
+                tokens = paths.tokensFile.absolutePath,
+                numThreads = 2,
+                provider = "cpu",
+                debug = false
+            )
+        } else {
+            val paths = packRepository.getSherpaModelPaths(languageCode) ?: return null
+            OfflineModelConfig(
+                nemo = OfflineNemoEncDecCtcModelConfig(
+                    model = paths.modelFile.absolutePath
+                ),
+                tokens = paths.tokensFile.absolutePath,
+                numThreads = 2,
+                provider = "cpu",
+                debug = false
+            )
+        }
         val config = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
             modelConfig = modelConfig,
@@ -77,6 +135,48 @@ class SherpaIndicAsrEngine(
                 loadedLanguageCode = languageCode
             }
         }.getOrNull()
+    }
+
+    /**
+     * Runs the SAME recorded utterance across every installed Hinglish/Whisper/Hindi/Urdu
+     * model so the user can compare real accuracy and speed on their own voice.
+     */
+    suspend fun compareInstalledModels(
+        samples: FloatArray,
+        sampleRate: Int = 16000
+    ): List<ModelComparisonResult> = withContext(Dispatchers.IO) {
+        val candidates = mutableListOf<Pair<String, String>>()
+        MixedAsrModelVariant.entries.forEach { v ->
+            if (packRepository.getValidWhisperPaths(v) != null) {
+                candidates.add(v.id to v.displayName)
+            }
+        }
+        if (packRepository.getSherpaModelPaths("hi") != null) {
+            candidates.add("hi" to "IndicConformer Hindi (hi)")
+        }
+        if (packRepository.getSherpaModelPaths("ur") != null) {
+            candidates.add("ur" to "IndicConformer Urdu (ur)")
+        }
+        if (candidates.isEmpty()) return@withContext emptyList()
+
+        val results = mutableListOf<ModelComparisonResult>()
+        for ((key, label) in candidates) {
+            val t0 = System.currentTimeMillis()
+            val outcome = runCatching {
+                val rec = getOrCreateRecognizer(key) ?: error("Could not load $label")
+                decodeFloatArray(rec, samples, sampleRate)
+            }
+            val elapsed = System.currentTimeMillis() - t0
+            results.add(
+                outcome.fold(
+                    onSuccess = { text -> ModelComparisonResult(key, label, text, elapsed, true) },
+                    onFailure = { err ->
+                        ModelComparisonResult(key, label, "", elapsed, false, err.message ?: "Decode failed")
+                    }
+                )
+            )
+        }
+        results
     }
 
     @SuppressLint("MissingPermission")

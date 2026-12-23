@@ -45,14 +45,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.Switch
 import com.nova.aakif.data.local.NovaSettings
+import com.nova.aakif.data.model.MIXED_LANGUAGE_CODE
 import com.nova.aakif.data.model.LanguageCatalog
 import com.nova.aakif.data.model.LanguageInfo
+import com.nova.aakif.data.model.MixedAsrModelVariant
 import com.nova.aakif.data.model.PackStatus
 import com.nova.aakif.data.model.VoskVariant
 import com.nova.aakif.data.model.formatByteSize
 import com.nova.aakif.ui.i18n.UiStrings
 import com.nova.aakif.ui.theme.NovaSuccess
+import com.nova.aakif.voice.ModelComparisonResult
 
 @Composable
 fun LanguagesScreen(
@@ -60,6 +70,9 @@ fun LanguagesScreen(
     settings: NovaSettings,
     packStatuses: Map<String, PackStatus>,
     voskStatuses: Map<String, PackStatus>,
+    mixedStatuses: Map<String, PackStatus>,
+    comparisonResults: List<ModelComparisonResult>,
+    isComparingModels: Boolean,
     freeStorageBytes: Long,
     onDownloadSherpa: (String) -> Unit,
     onVerifySherpa: (String) -> Unit,
@@ -69,6 +82,14 @@ fun LanguagesScreen(
     onDownloadVosk: (VoskVariant) -> Unit,
     onDeleteVosk: (VoskVariant) -> Unit,
     onSelectVoskVariant: (VoskVariant) -> Unit,
+    onDownloadMixed: (MixedAsrModelVariant) -> Unit,
+    onDeleteMixed: (MixedAsrModelVariant) -> Unit,
+    onSelectMixedVariant: (MixedAsrModelVariant) -> Unit,
+    onActivateMixedMode: () -> Unit,
+    onCompareModels: () -> Unit,
+    onToggleGemma: (Boolean) -> Unit,
+    onImportGemmaUri: (android.net.Uri, String) -> Unit,
+    onClearGemma: () -> Unit,
     onEditCommandsJson: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -119,6 +140,25 @@ fun LanguagesScreen(
                     )
                 }
             }
+        }
+
+        // Mixed Language Mode (English + Hindi + Urdu + Dakhni) & Optional On-Device Gemma
+        item {
+            MixedLanguageModelsCard(
+                settings = settings,
+                mixedStatuses = mixedStatuses,
+                comparisonResults = comparisonResults,
+                isComparing = isComparingModels,
+                onDownload = onDownloadMixed,
+                onDelete = onDeleteMixed,
+                onCancel = onCancelDownload,
+                onSelectVariant = onSelectMixedVariant,
+                onActivateMixed = onActivateMixedMode,
+                onCompareModels = onCompareModels,
+                onToggleGemma = onToggleGemma,
+                onImportGemmaUri = onImportGemmaUri,
+                onClearGemma = onClearGemma
+            )
         }
 
         // Vosk English Offline Wake Word & Fallback STT Card
@@ -440,6 +480,230 @@ private fun SherpaLanguageCard(
                     Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(strings.editCommands)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MixedLanguageModelsCard(
+    settings: NovaSettings,
+    mixedStatuses: Map<String, PackStatus>,
+    comparisonResults: List<ModelComparisonResult>,
+    isComparing: Boolean,
+    onDownload: (MixedAsrModelVariant) -> Unit,
+    onDelete: (MixedAsrModelVariant) -> Unit,
+    onCancel: (String) -> Unit,
+    onSelectVariant: (MixedAsrModelVariant) -> Unit,
+    onActivateMixed: () -> Unit,
+    onCompareModels: () -> Unit,
+    onToggleGemma: (Boolean) -> Unit,
+    onImportGemmaUri: (android.net.Uri, String) -> Unit,
+    onClearGemma: () -> Unit
+) {
+    val isMixedActive = settings.activeSpeechLanguage == MIXED_LANGUAGE_CODE
+    val gemmaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "gemma_local.task"
+            onImportGemmaUri(uri, name)
+        }
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth().testTag("mixed_language_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Translate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "Mixed Language (EN + HI + UR + Dakhni)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (isMixedActive) {
+                    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                        Text(
+                            text = "Active",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "Understand English, Urdu, Hindi, and Dakhni mixed in one sentence without switching languages. Compare installed Hinglish/Whisper packs against Hindi & Urdu IndicConformer directly on your voice.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            MixedAsrModelVariant.entries.forEach { variant ->
+                val status = mixedStatuses[variant.id] ?: PackStatus.NotInstalled
+                val selected = settings.mixedAsrVariant == variant
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = variant.displayName,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = formatByteSize(variant.totalDownloadBytes),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = variant.benchmarkNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        when (status) {
+                            is PackStatus.Downloading -> {
+                                LinearProgressIndicator(progress = { status.progress }, modifier = Modifier.fillMaxWidth())
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${(status.progress * 100).toInt()}% • ${formatByteSize(status.bytesRead)}", style = MaterialTheme.typography.labelSmall)
+                                    TextButton(onClick = { onCancel(variant.id) }) { Text("Cancel") }
+                                }
+                            }
+                            is PackStatus.Verifying -> {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                Text(status.message, style = MaterialTheme.typography.bodySmall)
+                            }
+                            is PackStatus.Installed -> {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (!selected || !isMixedActive) {
+                                        FilledTonalButton(onClick = { onSelectVariant(variant) }) {
+                                            Text("Use This")
+                                        }
+                                    } else {
+                                        Text("Active ✓", color = NovaSuccess, style = MaterialTheme.typography.labelLarge, modifier = Modifier.align(Alignment.CenterVertically))
+                                    }
+                                    OutlinedButton(onClick = { onDelete(variant) }) {
+                                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Delete")
+                                    }
+                                }
+                            }
+                            is PackStatus.Error -> {
+                                Text(status.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                Button(onClick = { onDownload(variant) }) { Text("Retry") }
+                            }
+                            PackStatus.NotInstalled -> {
+                                Button(
+                                    onClick = { onDownload(variant) },
+                                    modifier = Modifier.testTag("download_${variant.id}")
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Download")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = onActivateMixed,
+                    modifier = Modifier.testTag("activate_mixed_mode")
+                ) {
+                    Text(if (isMixedActive) "Mixed Mode Active" else "Use Mixed Mode")
+                }
+                OutlinedButton(
+                    onClick = onCompareModels,
+                    enabled = !isComparing,
+                    modifier = Modifier.testTag("compare_asr_models_button")
+                ) {
+                    Icon(if (isComparing) Icons.Filled.Mic else Icons.Filled.Compare, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isComparing) "Listening..." else "Compare Models")
+                }
+            }
+
+            if (comparisonResults.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("On-Device Comparison Results:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    comparisonResults.forEach { r ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text("${r.label} (${r.elapsedMs} ms)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (r.success) "\"${r.transcript.ifBlank { "(empty)" }}\"" else "Error: ${r.error}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (r.success) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Optional On-Device Gemma planner
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Text("Optional On-Device Gemma Planner", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                        Switch(
+                            checked = settings.gemmaEnabled,
+                            onCheckedChange = onToggleGemma,
+                            enabled = settings.gemmaModelPath.isNotBlank()
+                        )
+                    }
+                    Text(
+                        text = if (settings.gemmaModelPath.isNotBlank()) {
+                            "Local model loaded (${settings.gemmaModelPath.substringAfterLast('/')}). Falls back to rule-based planner if unsure."
+                        } else {
+                            "No local Gemma .task/.bin model selected. Nova uses its fast built-in rule-based planner offline."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { gemmaPicker.launch(arrayOf("*/*")) }) {
+                            Text("Select Local .task Model")
+                        }
+                        if (settings.gemmaModelPath.isNotBlank()) {
+                            TextButton(onClick = onClearGemma) { Text("Remove") }
+                        }
+                    }
                 }
             }
         }

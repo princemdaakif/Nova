@@ -16,8 +16,14 @@ android {
     applicationId = "com.nova.aakif"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
+    versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0"
+
+    val githubRepo = (System.getenv("GITHUB_REPOSITORY") ?: "")
+      .replace("\\", "")
+      .replace("\"", "")
+      .trim()
+    buildConfigField("String", "GITHUB_REPOSITORY", "\"$githubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -132,6 +138,8 @@ dependencies {
   implementation(libs.vosk.android)
   implementation("net.java.dev.jna:jna:5.18.1@aar")
   implementation(libs.androidx.biometric)
+  implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.mediapipe.tasks.genai)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

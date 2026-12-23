@@ -1,0 +1,124 @@
+package com.nova.aakif.voice
+
+/**
+ * Pure JVM helper for continuous conversation sessions:
+ * - Splits single-sentence wake+command ("Nova, WhatsApp kholo") without waiting for a beep.
+ * - Detects session end phrases ("bas", "stop", "band karo").
+ * - Determines which intents keep the active follow-up session open.
+ * - Detects bare send requests ("bhej do", "send it") so Nova confirms before tapping Send.
+ */
+object ContinuousSessionHelper {
+
+    private val sessionEndPhrases = setOf(
+        "bas", "bus", "stop", "band karo", "band kar", "band", "ruko", "chup",
+        "stop listening", "end session", "close session", "bye", "exit", "that's all",
+        "thats all", "done", "shukriya bas", "bas karo",
+        "बस", "बंद करो", "बंद", "रुको", "चुप",
+        "بس", "بند کرو", "بند", "رکو"
+    )
+
+    private val bareSendPhrases = setOf(
+        "bhej", "bhej do", "bhej dal", "bhaj dal", "bhaj do", "bhejo",
+        "send", "send it", "send karo", "send kar", "send message",
+        "भेज", "भेज दो", "भेजो", "भेज डाल",
+        "بھیج", "بھیج دو"
+    )
+
+    /**
+     * Checks if the utterance begins with the configured wake phrase (e.g. "Hey Nova")
+     * or its core name ("Nova"). Returns Pair(matchedWake, remainderCommand).
+     */
+    fun extractWakeAndCommand(rawUtterance: String, configuredWakePhrase: String): Pair<Boolean, String> {
+        val trimmed = rawUtterance.trim()
+        if (trimmed.isEmpty()) return false to ""
+
+        val wakeCandidates = buildWakeCandidates(configuredWakePhrase)
+        for (wake in wakeCandidates) {
+            val regex = Regex("^${Regex.escape(wake)}(?:[\\s,.:;!?\\-—]+|$)(.*)$", RegexOption.IGNORE_CASE)
+            val m = regex.find(trimmed)
+            if (m != null) {
+                val remainder = m.groupValues[1]
+                    .trim()
+                    .trimStart(',', '.', ':', ';', '-', '—', '!')
+                    .trim()
+                return true to remainder
+            }
+        }
+        return false to trimmed
+    }
+
+    /**
+     * Returns wake phrase variants sorted longest-first, e.g. for "Hey Nova":
+     * ["hey nova", "nova", "ओके नोवा", "नोवा", "نووا"].
+     */
+    fun buildWakeCandidates(configuredWakePhrase: String): List<String> {
+        val clean = configuredWakePhrase.trim().lowercase().replace(Regex("\\s+"), " ")
+        val list = mutableListOf<String>()
+        if (clean.isNotEmpty()) list.add(clean)
+        val tokens = clean.split(" ").filter { it.isNotBlank() }
+        if (tokens.size >= 2) {
+            val last = tokens.last()
+            if (last.length >= 3) list.add(last)
+        }
+        if (clean.contains("nova")) {
+            list.add("hey nova")
+            list.add("ok nova")
+            list.add("nova")
+            list.add("नोवा")
+            list.add("نووا")
+        }
+        return list.distinct().sortedByDescending { it.length }
+    }
+
+    fun isSessionEndPhrase(utterance: String): Boolean {
+        val norm = utterance.lowercase()
+            .trim()
+            .trim('.', ',', '!', '?', '।', '۔')
+            .replace(Regex("\\s+"), " ")
+        if (norm.isEmpty()) return false
+        return norm in sessionEndPhrases ||
+            norm.endsWith(" bas") ||
+            norm.endsWith(" band karo")
+    }
+
+    fun isBareSendCommand(utterance: String): Boolean {
+        val norm = utterance.lowercase()
+            .trim()
+            .trim('.', ',', '!', '?', '।', '۔')
+            .replace(Regex("\\s+"), " ")
+        return norm in bareSendPhrases
+    }
+
+    fun shouldKeepSessionOpenAfter(intent: NovaIntent): Boolean = when (intent) {
+        is NovaIntent.OpenApp,
+        is NovaIntent.ReopenLastApp,
+        is NovaIntent.OpenLastContact,
+        is NovaIntent.OpenChatByName,
+        is NovaIntent.ReadLatestMessage,
+        is NovaIntent.DraftReply,
+        is NovaIntent.TypeText,
+        is NovaIntent.SearchInApp,
+        is NovaIntent.ShowNumbers,
+        is NovaIntent.TapNumber,
+        is NovaIntent.TapTarget,
+        is NovaIntent.LongPressNumber,
+        is NovaIntent.LongPressTarget,
+        NovaIntent.ScrollDown,
+        NovaIntent.ScrollUp,
+        NovaIntent.SwipeLeft,
+        NovaIntent.SwipeRight,
+        is NovaIntent.SendWhatsApp,
+        is NovaIntent.SendSms,
+        is NovaIntent.CallContact,
+        is NovaIntent.ShareLatestPhoto,
+        NovaIntent.ConfirmYes,
+        NovaIntent.ConfirmNo,
+        is NovaIntent.PickCandidate -> true
+        else -> false
+    }
+
+    fun isCallAudioMode(audioMode: Int): Boolean {
+        // Android AudioManager constants: MODE_RINGTONE=1, MODE_IN_CALL=2, MODE_IN_COMMUNICATION=3, MODE_CALL_SCREENING=4
+        return audioMode == 1 || audioMode == 2 || audioMode == 3 || audioMode == 4
+    }
+}

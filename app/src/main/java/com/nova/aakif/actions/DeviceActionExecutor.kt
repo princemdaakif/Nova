@@ -17,6 +17,8 @@ import androidx.core.content.ContextCompat
 import com.nova.aakif.accessibility.NovaAccessibilityService
 import com.nova.aakif.accessibility.NumberedNode
 import com.nova.aakif.data.local.NovaPreferences
+import com.nova.aakif.data.local.UserDictionaryProcessor
+import com.nova.aakif.data.local.UserDictionaryStore
 import com.nova.aakif.voice.BiometricGate
 import com.nova.aakif.voice.MediaAction
 import com.nova.aakif.voice.NovaIntent
@@ -62,6 +64,15 @@ sealed interface PendingConfirmation {
     data class OpenSecuritySettings(val query: String) : PendingConfirmation {
         override val summary: String = "Open Security settings (unlock required)?"
     }
+
+    data class SendDraftReply(val messageText: String, val contactHint: String? = null) : PendingConfirmation {
+        override val summary: String =
+            "Send reply${if (!contactHint.isNullOrBlank()) " to $contactHint" else ""}: \"$messageText\"?"
+    }
+
+    data class SharePhoto(val contact: ContactEntry) : PendingConfirmation {
+        override val summary: String = "Share a photo with ${contact.name} on WhatsApp?"
+    }
 }
 
 sealed interface DisambiguationRequest {
@@ -100,7 +111,8 @@ data class ExecutionOutcome(
 class DeviceActionExecutor(
     private val context: Context,
     private val preferences: NovaPreferences,
-    private val systemSettingsController: SystemSettingsController = SystemSettingsController(context)
+    private val systemSettingsController: SystemSettingsController = SystemSettingsController(context),
+    private val userDictionaryStore: UserDictionaryStore? = null
 ) {
 
     private fun requireUnlockedForRisky(actionLabel: String): ExecutionOutcome? {
@@ -233,6 +245,46 @@ class DeviceActionExecutor(
                 val res = acc.searchInApp(intent.query)
                 ExecutionOutcome(res.success, res.message)
             }
+            is NovaIntent.OpenChatByName -> {
+                val resolved = resolveNickname(intent.contactQuery)
+                val acc = NovaAccessibilityService.instance
+                    ?: return ExecutionOutcome(false, "Enable Nova Accessibility Service to open chats.")
+                val res = acc.openChatByName(resolved)
+                if (res.success) preferences.rememberLastContact(resolved, "")
+                ExecutionOutcome(res.success, res.message)
+            }
+            is NovaIntent.ReadLatestMessage -> {
+                val acc = NovaAccessibilityService.instance
+                    ?: return ExecutionOutcome(false, "Enable Nova Accessibility Service to read messages.")
+                val res = acc.readLatestVisibleMessage()
+                if (!res.success) {
+                    ExecutionOutcome(false, res.message)
+                } else {
+                    // SECURITY: Message text is strictly CONTENT — wrapped & never re-parsed as a command.
+                    ExecutionOutcome(true, "Latest message says: \"${res.message}\"")
+                }
+            }
+            is NovaIntent.DraftReply -> {
+                requireUnlockedForRisky("draft and send a reply")?.let { return it }
+                val acc = NovaAccessibilityService.instance
+                    ?: return ExecutionOutcome(false, "Enable Nova Accessibility Service to type your reply.")
+                val typed = acc.draftMessageInChat(intent.messageText)
+                if (!typed.success) {
+                    ExecutionOutcome(false, "Could not type your reply: ${typed.message}")
+                } else {
+                    val contactLabel = intent.contactQuery?.let { resolveNickname(it) }
+                    val pending = PendingConfirmation.SendDraftReply(intent.messageText, contactLabel)
+                    ExecutionOutcome(
+                        succeeded = true,
+                        responseText = "Typed reply: \"${intent.messageText}\". Say \"haan\", \"yes\", or \"bhej\" to send, or \"no\" to cancel.",
+                        pendingConfirmation = pending
+                    )
+                }
+            }
+            is NovaIntent.ShareLatestPhoto -> {
+                requireUnlockedForRisky("share a photo")?.let { return it }
+                preparePhotoShare(intent.contactQuery)
+            }
 
             is NovaIntent.Unknown -> {
                 if (intent.text.isBlank()) {
@@ -277,6 +329,18 @@ class DeviceActionExecutor(
                 requireUnlockedForRisky("open Security settings")?.let { return it }
                 val (ok, msg) = systemSettingsController.openSettingPage(confirmation.query)
                 ExecutionOutcome(ok, msg)
+            }
+            is PendingConfirmation.SendDraftReply -> {
+                requireUnlockedForRisky("send a reply")?.let { return it }
+                val acc = NovaAccessibilityService.instance
+                    ?: return ExecutionOutcome(false, "Accessibility service is not connected.")
+                val res = acc.tapSendButtonConfirmed()
+                ExecutionOutcome(res.success, res.message)
+            }
+            is PendingConfirmation.SharePhoto -> {
+                requireUnlockedForRisky("share a photo")?.let { return it }
+                // Zero-permission flow: open WhatsApp chat for the contact so the user selects the photo safely via system picker
+                performWhatsApp(confirmation.contact, "")
             }
         }
     }
@@ -390,21 +454,32 @@ class DeviceActionExecutor(
 
         val hasContactsPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
             PackageManager.PERMISSION_GRANTED
+        // Check personal nickname mapping first (e.g. "Abba" -> real contact name/phone)
+        val nickMatch = userDictionaryStore?.snapshot()?.nicknames?.let {
+            UserDictionaryProcessor.resolveContactNickname(query, it)
+        }
+        if (nickMatch != null && nickMatch.phoneNumber.isNotBlank()) {
+            val c = ContactEntry(nickMatch.contactName, nickMatch.phoneNumber)
+            preferences.rememberLastContact(c.name, c.phoneNumber)
+            return buildConfirmationForContact(c, kind, message)
+        }
+        val effectiveQuery = nickMatch?.contactName ?: query
+
         if (!hasContactsPerm) {
             // If query looks like raw digits, allow confirming direct number
-            val digits = query.filter { it.isDigit() || it == '+' }
+            val digits = effectiveQuery.filter { it.isDigit() || it == '+' }
             if (digits.length >= 6) {
                 return buildConfirmationForContact(ContactEntry(digits, digits), kind, message)
             }
-            return ExecutionOutcome(false, "Contacts permission is required to find \"$query\". Grant it in Setup.")
+            return ExecutionOutcome(false, "Contacts permission is required to find \"$effectiveQuery\". Grant it in Setup.")
         }
 
         val contacts = queryContacts()
-        val matches = TransliterationMatcher.findBestMatches(query, contacts, { it.name }, threshold = 0.56)
+        val matches = TransliterationMatcher.findBestMatches(effectiveQuery, contacts, { it.name }, threshold = 0.56)
             .distinctBy { it.first.phoneNumber.takeLast(10) }
 
         if (matches.isEmpty()) {
-            return ExecutionOutcome(false, "No contact matching \"$query\" found.")
+            return ExecutionOutcome(false, "No contact matching \"$effectiveQuery\" found.")
         }
 
         val top = matches.first()
@@ -412,7 +487,7 @@ class DeviceActionExecutor(
             val topThree = matches.take(3).map { it.first }
             return ExecutionOutcome(
                 succeeded = false,
-                responseText = "Multiple contacts match \"$query\": ${topThree.mapIndexed { i, c -> "${i + 1}. ${c.name}" }.joinToString(", ")}",
+                responseText = "Multiple contacts match \"$effectiveQuery\": ${topThree.mapIndexed { i, c -> "${i + 1}. ${c.name}" }.joinToString(", ")}",
                 disambiguation = DisambiguationRequest.Contacts(topThree, kind, message)
             )
         }
@@ -420,6 +495,37 @@ class DeviceActionExecutor(
         val chosen = top.first
         preferences.rememberLastContact(chosen.name, chosen.phoneNumber)
         return buildConfirmationForContact(chosen, kind, message)
+    }
+
+    private fun resolveNickname(query: String): String {
+        val nick = userDictionaryStore?.snapshot()?.nicknames?.let {
+            UserDictionaryProcessor.resolveContactNickname(query, it)
+        }
+        return nick?.contactName ?: query
+    }
+
+    private suspend fun preparePhotoShare(query: String): ExecutionOutcome {
+        val resolved = resolveNickname(query)
+        val nickEntry = userDictionaryStore?.snapshot()?.nicknames?.let {
+            UserDictionaryProcessor.resolveContactNickname(query, it)
+        }
+        val contact = if (nickEntry != null && nickEntry.phoneNumber.isNotBlank()) {
+            ContactEntry(nickEntry.contactName, nickEntry.phoneNumber)
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            TransliterationMatcher.findBestMatches(resolved, queryContacts(), { it.name }, threshold = 0.56)
+                .firstOrNull()?.first
+        } else null
+
+        if (contact == null) {
+            return ExecutionOutcome(false, "Could not find contact \"$resolved\" to share a photo.")
+        }
+        preferences.rememberLastContact(contact.name, contact.phoneNumber)
+        val pending = PendingConfirmation.SharePhoto(contact)
+        return ExecutionOutcome(
+            succeeded = true,
+            responseText = "${pending.summary} Say \"haan\", \"yes\", or \"bhej\" to open WhatsApp and pick the photo.",
+            pendingConfirmation = pending
+        )
     }
 
     private fun buildConfirmationForContact(

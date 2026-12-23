@@ -40,11 +40,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.nova.aakif.BuildConfig
 import com.nova.aakif.data.model.LanguageCatalog
 import com.nova.aakif.ui.i18n.UiStringCatalog
 import com.nova.aakif.ui.screens.CommandJsonEditorScreen
 import com.nova.aakif.ui.screens.HomeScreen
 import com.nova.aakif.ui.screens.LanguagesScreen
+import com.nova.aakif.ui.screens.MyWordsScreen
 import com.nova.aakif.ui.screens.PermissionsScreen
 import com.nova.aakif.ui.screens.SettingsScreen
 import com.nova.aakif.ui.screens.VoiceLockScreen
@@ -57,6 +59,7 @@ object NovaRoutes {
     const val SETTINGS = "settings"
     const val JSON_EDITOR = "json_editor"
     const val VOICE_LOCK = "voice_lock"
+    const val MY_WORDS = "my_words"
 }
 
 private data class NavTab(
@@ -73,8 +76,13 @@ fun NovaApp(viewModel: NovaViewModel) {
     val packStatuses by viewModel.packStatuses.collectAsStateWithLifecycle()
     val voskStatuses by viewModel.voskStatuses.collectAsStateWithLifecycle()
     val speakerStatuses by viewModel.speakerStatuses.collectAsStateWithLifecycle()
+    val mixedStatuses by viewModel.mixedStatuses.collectAsStateWithLifecycle()
     val vadStatus by viewModel.vadStatus.collectAsStateWithLifecycle()
     val voiceProfileSummary by viewModel.voiceProfileSummary.collectAsStateWithLifecycle()
+    val dictionary by viewModel.dictionary.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val comparisonResults by viewModel.comparisonResults.collectAsStateWithLifecycle()
+    val isComparingModels by viewModel.isComparingModels.collectAsStateWithLifecycle()
     val recordingLevel by viewModel.recordingLevel.collectAsStateWithLifecycle()
     val isRecordingClip by viewModel.isRecordingClip.collectAsStateWithLifecycle()
     val lastVoiceTestResult by viewModel.lastVoiceTestResult.collectAsStateWithLifecycle()
@@ -124,7 +132,9 @@ fun NovaApp(viewModel: NovaViewModel) {
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
         NovaTheme(themeMode = settings.themeMode) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val isSecondaryScreen = currentRoute == NovaRoutes.JSON_EDITOR || currentRoute == NovaRoutes.VOICE_LOCK
+                val isSecondaryScreen = currentRoute == NovaRoutes.JSON_EDITOR ||
+                    currentRoute == NovaRoutes.VOICE_LOCK ||
+                    currentRoute == NovaRoutes.MY_WORDS
                 val useRail = maxWidth >= 600.dp && !isSecondaryScreen
                 val showBottomBar = !useRail && !isSecondaryScreen
 
@@ -212,6 +222,9 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         settings = settings,
                                         packStatuses = packStatuses,
                                         voskStatuses = voskStatuses,
+                                        mixedStatuses = mixedStatuses,
+                                        comparisonResults = comparisonResults,
+                                        isComparingModels = isComparingModels,
                                         freeStorageBytes = freeStorageBytes,
                                         onDownloadSherpa = { viewModel.downloadSherpaPack(it) },
                                         onVerifySherpa = { viewModel.verifySherpaPack(it) },
@@ -221,6 +234,14 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         onDownloadVosk = { viewModel.downloadVoskPack(it) },
                                         onDeleteVosk = { viewModel.deleteVoskPack(it) },
                                         onSelectVoskVariant = { viewModel.setVoskVariant(it) },
+                                        onDownloadMixed = { viewModel.downloadMixedAsrPack(it) },
+                                        onDeleteMixed = { viewModel.deleteMixedAsrPack(it) },
+                                        onSelectMixedVariant = { viewModel.selectMixedAsrVariant(it) },
+                                        onActivateMixedMode = { viewModel.activateMixedLanguageMode() },
+                                        onCompareModels = { viewModel.compareInstalledModelsOnVoice() },
+                                        onToggleGemma = { viewModel.setGemmaEnabled(it) },
+                                        onImportGemmaUri = { uri, name -> viewModel.importGemmaModel(uri, name) },
+                                        onClearGemma = { viewModel.clearGemmaModel() },
                                         onEditCommandsJson = { code ->
                                             jsonEditorLanguage = code
                                             navController.navigate(NovaRoutes.JSON_EDITOR)
@@ -257,14 +278,35 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         onToggleStartOnBoot = { viewModel.setStartOnBoot(it) },
                                         onVadSensitivityChanged = { viewModel.setVadSensitivity(it) },
                                         onPauseTimeoutChanged = { viewModel.setPauseTimeoutMs(it) },
+                                        onToggleContinuousSession = { viewModel.setContinuousSessionEnabled(it) },
+                                        onSessionTimeoutChanged = { viewModel.setSessionTimeoutSeconds(it) },
                                         onDownloadVad = { viewModel.downloadSileroVad() },
                                         onUnloadUnusedModels = { viewModel.unloadUnusedModelsNow() },
                                         onOpenVoiceLock = { navController.navigate(NovaRoutes.VOICE_LOCK) },
+                                        onOpenMyWords = { navController.navigate(NovaRoutes.MY_WORDS) },
+                                        updateState = updateState,
+                                        configuredRepo = BuildConfig.GITHUB_REPOSITORY.trim(),
+                                        onToggleAutoUpdate = { viewModel.setAutoUpdateEnabled(it) },
+                                        onCheckUpdatesNow = { viewModel.checkForUpdatesNow() },
                                         onOpenCommandJsonEditor = { code ->
                                             jsonEditorLanguage = code
                                             navController.navigate(NovaRoutes.JSON_EDITOR)
                                         },
                                         onOpenSetupChecklist = { navigateToTab(NovaRoutes.SETUP) }
+                                    )
+                                }
+
+                                composable(NovaRoutes.MY_WORDS) {
+                                    MyWordsScreen(
+                                        dictionary = dictionary,
+                                        onAddNickname = { nick, name, phone -> viewModel.addNickname(nick, name, phone) },
+                                        onRemoveNickname = { viewModel.removeNickname(it) },
+                                        onAddPhrase = { phrase, meaning -> viewModel.addCustomPhrase(phrase, meaning) },
+                                        onRemovePhrase = { viewModel.removeCustomPhrase(it) },
+                                        onResetDefaultPhrases = { viewModel.resetDefaultPhrases() },
+                                        onAddCorrection = { heard, corrected -> viewModel.addCorrection(heard, corrected) },
+                                        onRemoveCorrection = { viewModel.removeCorrection(it) },
+                                        onBack = { navController.popBackStack() }
                                     )
                                 }
 
