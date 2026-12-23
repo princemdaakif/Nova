@@ -56,6 +56,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -100,6 +101,7 @@ fun HomeScreen(
     settings: NovaSettings,
     voiceState: VoiceUiRuntimeState,
     packStatuses: Map<String, PackStatus>,
+    voskStatuses: Map<String, PackStatus> = emptyMap(),
     history: List<CommandHistoryEntity>,
     ttsStatus: TtsStatus,
     isAccessibilityConnected: Boolean,
@@ -107,6 +109,8 @@ fun HomeScreen(
     commandPreview: CommandPreviewResult? = null,
     onMicTap: () -> Unit,
     onToggleService: () -> Unit,
+    onDownloadVosk: () -> Unit = {},
+    onCancelVoskDownload: () -> Unit = {},
     onSelectSpeechLanguage: (String) -> Unit,
     onRunTypedCommand: (String) -> Unit,
     onPreviewCommand: (String) -> Unit = {},
@@ -208,13 +212,19 @@ fun HomeScreen(
 
         // Mic Hero Card
         item {
+            val anyVoskInstalled = voskStatuses.values.any { it is PackStatus.Installed && it.verified }
+            val activeVoskStatus = voskStatuses[settings.voskVariant.id] ?: PackStatus.NotInstalled
             MicHeroCard(
                 strings = strings,
                 settings = settings,
                 voiceState = voiceState,
                 voiceLockBadge = voiceLockBadge,
+                anyVoskInstalled = anyVoskInstalled,
+                activeVoskStatus = activeVoskStatus,
                 onMicTap = onMicTap,
                 onToggleService = onToggleService,
+                onDownloadVosk = onDownloadVosk,
+                onCancelVoskDownload = onCancelVoskDownload,
                 onOpenVoiceLock = onOpenVoiceLock,
                 onOpenLanguages = onOpenLanguages
             )
@@ -622,8 +632,12 @@ private fun MicHeroCard(
     settings: NovaSettings,
     voiceState: VoiceUiRuntimeState,
     voiceLockBadge: String,
+    anyVoskInstalled: Boolean,
+    activeVoskStatus: PackStatus,
     onMicTap: () -> Unit,
     onToggleService: () -> Unit,
+    onDownloadVosk: () -> Unit,
+    onCancelVoskDownload: () -> Unit,
     onOpenVoiceLock: () -> Unit,
     onOpenLanguages: () -> Unit
 ) {
@@ -827,14 +841,134 @@ private fun MicHeroCard(
                 }
             }
 
-            if (voiceState.isServiceRunning &&
-                voiceState.statusDetail.contains("download Vosk", ignoreCase = true)
-            ) {
-                TextButton(
-                    onClick = onOpenLanguages,
-                    modifier = Modifier.testTag("home_download_vosk_cta")
+            if (!anyVoskInstalled) {
+                val sizeMb = settings.voskVariant.expectedZipBytes / (1024L * 1024L)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_vosk_missing_banner")
                 ) {
-                    Text("Download Vosk Pack for \"${settings.wakeWord}\"")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        when (activeVoskStatus) {
+                            is PackStatus.Downloading -> {
+                                val pct = (activeVoskStatus.progress * 100).toInt().coerceIn(0, 100)
+                                Text(
+                                    text = "Downloading offline wake pack… $pct%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                LinearProgressIndicator(
+                                    progress = { activeVoskStatus.progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = onCancelVoskDownload,
+                                        modifier = Modifier.testTag("home_cancel_vosk_download_btn")
+                                    ) {
+                                        Text("Cancel")
+                                    }
+                                }
+                            }
+                            is PackStatus.Verifying -> {
+                                Text(
+                                    text = activeVoskStatus.message.ifBlank { "Setting up wake pack…" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                            is PackStatus.Error -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = activeVoskStatus.message.ifBlank { "Wake pack download failed." },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onDownloadVosk,
+                                        modifier = Modifier.testTag("home_retry_vosk_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Retry (~${sizeMb} MB)")
+                                    }
+                                    TextButton(onClick = onOpenLanguages) {
+                                        Text("More Packs")
+                                    }
+                                }
+                            }
+                            else -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Warning,
+                                        contentDescription = null,
+                                        tint = NovaWarning,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "Install the one-time offline wake pack (~${sizeMb} MB) so \"${settings.wakeWord}\" activates hands-free.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = onDownloadVosk,
+                                        modifier = Modifier.testTag("home_download_vosk_cta")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Download Now")
+                                    }
+                                    TextButton(
+                                        onClick = onOpenLanguages,
+                                        modifier = Modifier.testTag("home_open_packs_for_vosk_btn")
+                                    ) {
+                                        Text("Languages")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

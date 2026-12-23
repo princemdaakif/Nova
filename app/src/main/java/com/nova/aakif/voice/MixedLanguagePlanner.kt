@@ -283,10 +283,15 @@ object MixedLanguagePlanner {
             }
         }
 
-        // 1e. Handle on-demand notification reader: "read notifications", "kya notification aaya", "WhatsApp notifications"
+        // 1e. Handle notification shade pull-down vs on-demand notification reader
         if (lower.contains("notification") || lower.contains("notifications") ||
             lower.contains("नोटिफिकेशन") || lower.contains("نوٹیفیکیشن")
         ) {
+            val isPullShade = Regex("(?i)\\b(open|show|pull\\s+down|expand)\\s+notifications?\\b").containsMatchIn(lower) ||
+                lower.contains("notification shade") || lower.contains("notification panel") || lower.contains("notification bar")
+            if (isPullShade) {
+                return listOf(PlannedStep("Open notifications", NovaIntent.OpenNotificationShade))
+            }
             val appMatch = Regex(
                 "^([\\p{L}0-9]+)\\s+(?:ka|ki|ke|from|of)?\\s*notifications?",
                 RegexOption.IGNORE_CASE
@@ -474,6 +479,25 @@ object MixedLanguagePlanner {
                     return listOf(PlannedStep("Type reply \"$sendSuffix\"", NovaIntent.DraftReply(sendSuffix, currentContact)))
                 }
             }
+        }
+
+        // 9b. Prioritize explicit system commands (e.g. "open quick settings", "open display settings", "open camera")
+        // before generic "open <app>" matching so they never get treated as app names.
+        val systemCheck = CommandParser.parse(raw, activeConfig, englishConfig)
+        if (systemCheck is NovaIntent.OpenQuickSettings ||
+            systemCheck is NovaIntent.OpenPowerMenu ||
+            systemCheck is NovaIntent.LockScreen ||
+            systemCheck is NovaIntent.TakeScreenshot ||
+            systemCheck is NovaIntent.OpenNotificationShade ||
+            systemCheck is NovaIntent.ToggleSplitScreen ||
+            systemCheck is NovaIntent.OpenSettingPage ||
+            systemCheck is NovaIntent.OpenCamera ||
+            systemCheck is NovaIntent.SetTimer ||
+            systemCheck is NovaIntent.ReadBatteryLevel ||
+            systemCheck is NovaIntent.ReadTimeAndDate ||
+            systemCheck is NovaIntent.ToggleTorch
+        ) {
+            return listOf(PlannedStep(raw, systemCheck))
         }
 
         // 10. Handle "<app> khol / kholko / khol do / open karo / واٹس ایپ کھولو" or "open <app>"

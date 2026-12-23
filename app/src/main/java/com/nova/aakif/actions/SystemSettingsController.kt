@@ -301,6 +301,22 @@ class SystemSettingsController(private val context: Context) {
                 Settings.ACTION_ACCESSIBILITY_SETTINGS to "Accessibility"
             q.contains("security") || q.contains("lock") || q.contains("privacy") || q.contains("biometric") ->
                 Settings.ACTION_SECURITY_SETTINGS to "Security"
+            q.contains("nfc") ->
+                Settings.ACTION_NFC_SETTINGS to "NFC"
+            q.contains("notification") ->
+                Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS to "Notifications"
+            q.contains("date") || q.contains("time") ->
+                Settings.ACTION_DATE_SETTINGS to "Date & Time"
+            q.contains("language") ->
+                Settings.ACTION_LOCALE_SETTINGS to "Languages"
+            q.contains("keyboard") || q.contains("input") ->
+                Settings.ACTION_INPUT_METHOD_SETTINGS to "Keyboard"
+            q.contains("developer") ->
+                Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS to "Developer Options"
+            q.contains("about") || q.contains("device info") ->
+                Settings.ACTION_DEVICE_INFO_SETTINGS to "About Phone"
+            q.contains("dark") || q.contains("theme") ->
+                Settings.ACTION_DISPLAY_SETTINGS to "Display / Dark Mode"
             q.contains("app") ->
                 Settings.ACTION_APPLICATION_SETTINGS to "Apps"
             else -> Settings.ACTION_SETTINGS to "Settings"

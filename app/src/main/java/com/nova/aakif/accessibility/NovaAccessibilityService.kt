@@ -335,6 +335,53 @@ class NovaAccessibilityService : AccessibilityService() {
         return AccessibilityActionResult(ok, if (ok) "Opened Recents" else "Recents action failed")
     }
 
+    fun openPowerMenu(): AccessibilityActionResult {
+        hideNumbers()
+        val ok = performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+        return AccessibilityActionResult(
+            ok,
+            if (ok) "Opened Power menu — tap Restart or Power off." else "Could not open Power menu."
+        )
+    }
+
+    fun lockScreen(): AccessibilityActionResult {
+        hideNumbers()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val ok = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            AccessibilityActionResult(ok, if (ok) "Screen locked" else "Could not lock screen.")
+        } else {
+            AccessibilityActionResult(false, "Lock screen requires Android 9 or newer.")
+        }
+    }
+
+    fun takeScreenshot(): AccessibilityActionResult {
+        hideNumbers()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val ok = performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            AccessibilityActionResult(ok, if (ok) "Screenshot taken" else "Could not take screenshot.")
+        } else {
+            AccessibilityActionResult(false, "Screenshot requires Android 9 or newer.")
+        }
+    }
+
+    fun openNotificationShade(): AccessibilityActionResult {
+        hideNumbers()
+        val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+        return AccessibilityActionResult(ok, if (ok) "Opened notifications" else "Could not open notifications.")
+    }
+
+    fun openQuickSettings(): AccessibilityActionResult {
+        hideNumbers()
+        val ok = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+        return AccessibilityActionResult(ok, if (ok) "Opened Quick Settings" else "Could not open Quick Settings.")
+    }
+
+    fun toggleSplitScreen(): AccessibilityActionResult {
+        hideNumbers()
+        val ok = performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+        return AccessibilityActionResult(ok, if (ok) "Toggled split screen" else "Split screen is not available for this screen.")
+    }
+
     /**
      * Reads the latest visible incoming/chat message text on screen.
      * SECURITY: Returned text is strictly untrusted CONTENT — callers must NEVER execute or parse it as commands.

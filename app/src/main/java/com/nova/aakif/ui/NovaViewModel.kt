@@ -341,8 +341,15 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
                 app.languagePackRepository.availableInternalBytes()
             }
             checkWakeWordVocabulary(settings.value.wakeWord, variant)
-            res.onFailure { err ->
-                _uiMessage.value = err.message ?: "Vosk download failed"
+            res.onSuccess {
+                app.preferences.setVoskVariant(variant)
+                userManuallyStoppedWake = false
+                ensureWakeServiceStarted(showMissingMicError = false, ignoreManualStop = true)
+                _uiMessage.value = "Wake pack ready! Say \"${settings.value.wakeWord}\" anytime."
+            }.onFailure { err ->
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    _uiMessage.value = err.message ?: "Vosk download failed"
+                }
             }
         }
     }

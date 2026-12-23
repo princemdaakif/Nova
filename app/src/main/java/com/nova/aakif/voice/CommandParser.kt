@@ -21,6 +21,16 @@ sealed interface NovaIntent {
     data object Back : NovaIntent
     data object Home : NovaIntent
     data object Recents : NovaIntent
+    data object OpenPowerMenu : NovaIntent
+    data object LockScreen : NovaIntent
+    data object TakeScreenshot : NovaIntent
+    data object OpenNotificationShade : NovaIntent
+    data object OpenQuickSettings : NovaIntent
+    data object ToggleSplitScreen : NovaIntent
+    data class OpenCamera(val front: Boolean = false) : NovaIntent
+    data class SetTimer(val durationText: String) : NovaIntent
+    data object ReadBatteryLevel : NovaIntent
+    data class ReadTimeAndDate(val dateOnly: Boolean = false) : NovaIntent
     data object ShowNumbers : NovaIntent
     data object HideNumbers : NovaIntent
     data class CallContact(val contactQuery: String) : NovaIntent
@@ -315,17 +325,104 @@ object CommandParser {
         val openSettingRegex = Regex("^(?:open|show|go to)\\s+(.+?)\\s+settings?$")
         openSettingRegex.find(lower)?.let { m ->
             val target = m.groupValues[1].trim()
-            if (target.isNotEmpty()) return NovaIntent.OpenSettingPage(target)
+            if (target.isNotEmpty() && target != "quick") return NovaIntent.OpenSettingPage(target)
         }
         val openSettingSov = Regex("^(.+?)\\s+(?:settings?|सेटिंग्स|سیٹنگز)\\s+(?:kholo|khol|kholko|open\\s+karo|open|खोलो|खोल|کھولو|کھول)$")
         openSettingSov.find(lower)?.let { m ->
             val target = m.groupValues[1].trim()
-            if (target.isNotEmpty()) return NovaIntent.OpenSettingPage(target)
+            if (target.isNotEmpty() && target != "quick") return NovaIntent.OpenSettingPage(target)
         }
         if (lower == "open settings" || lower == "settings" || lower == "settings kholo" ||
             lower == "सेटिंग्स खोलो" || lower == "سیٹنگز کھولو" || lower == "سیٹنگز"
         ) {
             return NovaIntent.OpenSettingPage("settings")
+        }
+
+        // Power menu / Restart / Reboot / Shutdown (Android opens native Power Menu safely without root)
+        if (Regex("\\b(reboot|restart|power\\s*off|shut\\s*down|shutdown|switch\\s*off|power\\s*menu|turn\\s+off\\s+(?:the\\s+)?(?:phone|mobile|device))\\b").containsMatchIn(lower) ||
+            lower.contains("phone band") || lower.contains("mobile band") ||
+            lower.contains("रीबूट") || lower.contains("रीस्टार्ट") || lower.contains("पावर ऑफ") ||
+            lower.contains("شٹ ڈاؤن") || lower.contains("ریبوٹ") || lower.contains("ری سٹارٹ") || lower.contains("ریسٹارٹ") || lower.contains("پاور آف")
+        ) {
+            return NovaIntent.OpenPowerMenu
+        }
+
+        // Lock screen
+        if (Regex("\\b(lock\\s+(?:the\\s+)?(?:screen|phone|mobile|device)|screen\\s+lock|lock\\s+screen)\\b").containsMatchIn(lower) ||
+            lower.contains("स्क्रीन लॉक") || lower.contains("फोन लॉक") ||
+            lower.contains("اسکرین لاک") || lower.contains("فون لاک")
+        ) {
+            return NovaIntent.LockScreen
+        }
+
+        // Screenshot
+        if (lower.contains("screenshot") || lower.contains("screen shot") ||
+            lower.contains("स्क्रीनशॉट") || lower.contains("سکرین شاٹ") || lower.contains("اسکرین شاٹ")
+        ) {
+            return NovaIntent.TakeScreenshot
+        }
+
+        // Quick Settings / Control Center
+        if (lower.contains("quick settings") || lower.contains("control center") || lower.contains("control panel") ||
+            lower.contains("क्विक सेटिंग") || lower.contains("کوئیک سیٹنگ")
+        ) {
+            return NovaIntent.OpenQuickSettings
+        }
+
+        // Split screen
+        if (lower.contains("split screen") || lower.contains("split-screen") || lower.contains("स्प्लिट स्क्रीन") || lower.contains("اسپلٹ اسکرین")) {
+            return NovaIntent.ToggleSplitScreen
+        }
+
+        // Notification shade pull-down (distinct from "read notifications")
+        if (Regex("\\b(open|show|pull\\s+down|expand)\\s+notifications?\\b").containsMatchIn(lower) ||
+            lower.contains("notification shade") || lower.contains("notification panel") || lower.contains("notification bar")
+        ) {
+            return NovaIntent.OpenNotificationShade
+        }
+
+        // Battery level readout
+        if (Regex("\\b(battery|charge|charging)\\b").containsMatchIn(lower) &&
+            !lower.contains("saver") && !lower.contains("setting") ||
+            lower.contains("बैटरी") || lower.contains("بیٹری")
+        ) {
+            return NovaIntent.ReadBatteryLevel
+        }
+
+        // Time / Date readout
+        if (Regex("\\b(what\\s+time|current\\s+time|time\\s+kya|kitne\\s+baje|time\\s+please|time\\s+now)\\b").containsMatchIn(lower) ||
+            lower == "time" || lower.contains("समय क्या") || lower.contains("وقت کیا")
+        ) {
+            return NovaIntent.ReadTimeAndDate(dateOnly = false)
+        }
+        if (Regex("\\b(what\\s+date|today'?s?\\s+date|aaj\\s+(?:kya|ki|ka)?\\s*date|aaj\\s+ki\\s+tarikh|aaj\\s+kya\\s+din)\\b").containsMatchIn(lower) ||
+            lower == "date" || lower.contains("तारीख") || lower.contains("تاریخ")
+        ) {
+            return NovaIntent.ReadTimeAndDate(dateOnly = true)
+        }
+
+        // Timer
+        if (lower.contains("timer") || lower.contains("टाइमर") || lower.contains("ٹائمر")) {
+            return NovaIntent.SetTimer(rawText)
+        }
+
+        // Camera / Selfie
+        if (Regex("\\b(selfie|front\\s+camera)\\b").containsMatchIn(lower) || lower.contains("सेल्फी") || lower.contains("سیلفی")) {
+            return NovaIntent.OpenCamera(front = true)
+        }
+        if (Regex("\\b(take\\s+(?:a\\s+)?photo|take\\s+(?:a\\s+)?picture|click\\s+(?:a\\s+)?photo|photo\\s+khincho|photo\\s+lo)\\b").containsMatchIn(lower)) {
+            return NovaIntent.OpenCamera(front = false)
+        }
+
+        // Torch / Flashlight direct fallback
+        val hasTorchWord = lower.contains("torch") || lower.contains("flashlight") || lower.contains("flash light") ||
+            lower.contains("टॉर्च") || lower.contains("फ्लैशलाइट") || lower.contains("ٹارچ") || lower.contains("فلیش لائٹ")
+        if (hasTorchWord) {
+            val turnOff = Regex("\\b(off|disable|band|bujha|bujhao|stop)\\b").containsMatchIn(lower) ||
+                lower.contains("बंद") || lower.contains("بند")
+            val turnOn = Regex("\\b(on|enable|chalu|jala|jalao|start)\\b").containsMatchIn(lower) ||
+                lower.contains("चालू") || lower.contains("ऑन") || lower.contains("چالو") || lower.contains("آن")
+            if (turnOff || turnOn) return NovaIntent.ToggleTorch(enable = !turnOff)
         }
 
         val isOffWord = Regex("\\b(off|disable|disconnect|stop|band)\\b").containsMatchIn(lower) ||

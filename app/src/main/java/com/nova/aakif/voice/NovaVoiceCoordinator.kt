@@ -87,6 +87,15 @@ class NovaVoiceCoordinator(
 
     fun setAppInForeground(inForeground: Boolean) {
         isAppInForeground = inForeground
+        if (inForeground) {
+            NovaAccessibilityService.instance?.hideMicIndicator()
+        }
+    }
+
+    private fun showOverlayBanner(msg: String) {
+        if (!isAppInForeground) {
+            NovaAccessibilityService.instance?.showToastBanner(msg)
+        }
     }
 
     fun updateMicLevel(level: Float, force: Boolean = false) {
@@ -497,7 +506,7 @@ class NovaVoiceCoordinator(
         if (currentPending == null && _state.value.isSessionActive && ContinuousSessionHelper.isSessionEndPhrase(cleaned)) {
             endSession("Session ended. Say \"${settings.wakeWord}\" anytime.")
             ttsManager.speakOfflineOrFallback("Okay, stopping.", ttsLocaleTag, settings.speakResponses)
-            NovaAccessibilityService.instance?.showToastBanner("Session ended")
+            showOverlayBanner("Session ended")
             return
         }
 
@@ -515,7 +524,7 @@ class NovaVoiceCoordinator(
                 partialTranscript = "",
                 pendingConfirmation = confirmReq
             )
-            NovaAccessibilityService.instance?.showToastBanner(prompt)
+            showOverlayBanner(prompt)
             ttsManager.speakOfflineOrFallback(prompt, ttsLocaleTag, settings.speakResponses)
             return
         }
@@ -672,7 +681,7 @@ class NovaVoiceCoordinator(
             } else 0
         )
 
-        NovaAccessibilityService.instance?.showToastBanner(combinedResponse)
+        showOverlayBanner(combinedResponse)
         ttsManager.speakOfflineOrFallback(stepResponses.lastOrNull().orEmpty(), ttsLocaleTag, settings.speakResponses)
     }
 
@@ -694,7 +703,7 @@ class NovaVoiceCoordinator(
             lastResponse = outcome.responseText,
             statusDetail = outcome.responseText
         )
-        NovaAccessibilityService.instance?.showToastBanner(outcome.responseText)
+        showOverlayBanner(outcome.responseText)
         ttsManager.speakOfflineOrFallback(outcome.responseText, lang.localeTag, settings.speakResponses)
     }
 
@@ -718,7 +727,7 @@ class NovaVoiceCoordinator(
             lastResponse = outcome.responseText,
             statusDetail = outcome.responseText
         )
-        NovaAccessibilityService.instance?.showToastBanner(outcome.responseText)
+        showOverlayBanner(outcome.responseText)
         ttsManager.speakOfflineOrFallback(outcome.responseText, lang.localeTag, settings.speakResponses)
     }
 

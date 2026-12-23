@@ -8,12 +8,17 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.telephony.SmsManager
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
 import com.nova.aakif.accessibility.NovaAccessibilityService
 import com.nova.aakif.accessibility.NumberedNode
 import com.nova.aakif.data.local.NovaLocalToolsProcessor
@@ -238,6 +243,16 @@ class DeviceActionExecutor(
             NovaIntent.Back -> withAccessibility { it.goBack() }
             NovaIntent.Home -> withAccessibility { it.goHome() }
             NovaIntent.Recents -> withAccessibility { it.openRecents() }
+            NovaIntent.OpenPowerMenu -> withAccessibility { it.openPowerMenu() }
+            NovaIntent.LockScreen -> withAccessibility { it.lockScreen() }
+            NovaIntent.TakeScreenshot -> withAccessibility { it.takeScreenshot() }
+            NovaIntent.OpenNotificationShade -> withAccessibility { it.openNotificationShade() }
+            NovaIntent.OpenQuickSettings -> withAccessibility { it.openQuickSettings() }
+            NovaIntent.ToggleSplitScreen -> withAccessibility { it.toggleSplitScreen() }
+            is NovaIntent.OpenCamera -> openCamera(intent.front)
+            is NovaIntent.SetTimer -> setTimer(intent.durationText)
+            NovaIntent.ReadBatteryLevel -> readBatteryLevel()
+            is NovaIntent.ReadTimeAndDate -> readTimeOrDate(intent.dateOnly)
             is NovaIntent.TapNumber -> handleTapNumber(intent.number)
             is NovaIntent.LongPressNumber -> withAccessibility { it.longPressNumber(intent.number) }
             is NovaIntent.TapTarget -> handleTapTarget(intent.query)
@@ -342,7 +357,7 @@ class DeviceActionExecutor(
                 if (intent.text.isBlank()) {
                     ExecutionOutcome(false, "Didn't catch anything. Please try again.")
                 } else {
-                    ExecutionOutcome(false, "Unsure how to handle \"${intent.text}\". Try saying \"Show numbers\", \"Brightness 70%\", or \"Open <app>\".")
+                    ExecutionOutcome(false, "Unsure how to handle \"${intent.text}\". Try \"Restart phone\", \"Screenshot\", \"Battery\", \"Brightness 70%\", or \"Open <app>\".")
                 }
             }
         }
@@ -705,10 +720,90 @@ class DeviceActionExecutor(
             context.startActivity(intent)
             ExecutionOutcome(
                 true,
-                if (hour != null) String.format(java.util.Locale.US, "Alarm screen opened for %02d:%02d", hour, minute) else "Opened Alarms"
+                if (hour != null) String.format(Locale.US, "Alarm screen opened for %02d:%02d", hour, minute) else "Opened Alarms"
             )
         }.getOrElse {
             ExecutionOutcome(false, "No Clock/Alarm app available.")
+        }
+    }
+
+    private fun openCamera(front: Boolean): ExecutionOutcome {
+        val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+            if (front) {
+                putExtra("android.intent.extras.CAMERA_FACING", 1)
+                putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            ExecutionOutcome(true, if (front) "Opened front camera" else "Opened Camera")
+        }.getOrElse {
+            ExecutionOutcome(false, "No Camera app available.")
+        }
+    }
+
+    private fun setTimer(durationText: String): ExecutionOutcome {
+        val lower = durationText.lowercase()
+        val match = Regex("(\\d+)\\s*(sec(?:ond)?s?|min(?:ute)?s?|hr|hrs|hour(?:s)?|ghante|minute|min)?").find(lower)
+        val num = match?.groupValues?.get(1)?.toIntOrNull()
+        val unit = match?.groupValues?.get(2).orEmpty()
+        val totalSeconds = when {
+            num == null -> 0
+            unit.startsWith("h") || unit.startsWith("g") -> num * 3600
+            unit.startsWith("s") -> num
+            else -> num * 60
+        }.coerceAtLeast(0)
+
+        val intent = if (totalSeconds > 0) {
+            Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(AlarmClock.EXTRA_LENGTH, totalSeconds)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(AlarmClock.ACTION_SHOW_TIMERS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return runCatching {
+            context.startActivity(intent)
+            val msg = if (totalSeconds > 0) {
+                val label = when {
+                    totalSeconds >= 3600 -> "${totalSeconds / 3600} hr"
+                    totalSeconds >= 60 -> "${totalSeconds / 60} min"
+                    else -> "$totalSeconds sec"
+                }
+                "Timer opened for $label"
+            } else {
+                "Opened Timers"
+            }
+            ExecutionOutcome(true, msg)
+        }.getOrElse {
+            ExecutionOutcome(false, "No Clock/Timer app available.")
+        }
+    }
+
+    private fun readBatteryLevel(): ExecutionOutcome {
+        val bm = context.getSystemService(BatteryManager::class.java)
+            ?: return ExecutionOutcome(false, "Battery status unavailable.")
+        val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val charging = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) bm.isCharging else false
+        if (pct in 0..100) {
+            val state = if (charging) " and charging" else ""
+            return ExecutionOutcome(true, "Battery is at $pct%$state.")
+        }
+        return ExecutionOutcome(false, "Could not read battery level.")
+    }
+
+    private fun readTimeOrDate(dateOnly: Boolean): ExecutionOutcome {
+        val now = Date()
+        return if (dateOnly) {
+            val dateStr = DateFormat.getDateInstance(DateFormat.FULL).format(now)
+            ExecutionOutcome(true, "Today is $dateStr.")
+        } else {
+            val timeStr = DateFormat.getTimeInstance(DateFormat.SHORT).format(now)
+            ExecutionOutcome(true, "It's $timeStr.")
         }
     }
 

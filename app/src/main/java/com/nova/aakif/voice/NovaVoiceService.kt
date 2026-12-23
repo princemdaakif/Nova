@@ -268,9 +268,9 @@ class NovaVoiceService : Service() {
                 if (activeVoskVariant == null) {
                     app.voiceCoordinator.setServiceRunning(
                         true,
-                        "Service active (download Vosk English pack for wake word \"${settings.wakeWord}\")"
+                        "Download wake pack below to enable \"${settings.wakeWord}\""
                     )
-                    delay(4000L)
+                    delay(1500L)
                     continue
                 }
 
@@ -297,6 +297,7 @@ class NovaVoiceService : Service() {
                     if (inlineCommand.isNotBlank()) {
                         // Single-sentence trigger + command ("Nova, WhatsApp kholo"): NO beep delay!
                         // Re-transcribe trailing speech with active Whisper/Hinglish or IndicConformer for mixed-speech accuracy.
+                        app.voiceCoordinator.updateStatus(VoiceEngineState.PROCESSING, "Processing \"$inlineCommand\"...")
                         showMicIndicator("Processing...", isActiveSession = true)
                         var finalInlineText = inlineCommand
                         var engineLabel = "Vosk Inline + Wake"
@@ -329,7 +330,8 @@ class NovaVoiceService : Service() {
                             engineUsed = engineLabel
                         )
                     } else {
-                        // Bare wake phrase: play subtle chime and capture the command
+                        // Bare wake phrase: pop overlay immediately, play soft chime, and capture the command
+                        app.voiceCoordinator.updateStatus(VoiceEngineState.CAPTURING_COMMAND, "Listening...")
                         playWakeChime()
                         showMicIndicator("Listening", isActiveSession = true)
                         app.voiceCoordinator.captureAndHandleCommand(

@@ -260,6 +260,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                 composable(NovaRoutes.HOME) {
                                     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
                                     val packStatuses by viewModel.packStatuses.collectAsStateWithLifecycle()
+                                    val voskStatuses by viewModel.voskStatuses.collectAsStateWithLifecycle()
                                     val history by viewModel.history.collectAsStateWithLifecycle()
                                     val ttsStatus by viewModel.ttsStatus.collectAsStateWithLifecycle()
                                     val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
@@ -275,6 +276,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         settings = settings,
                                         voiceState = voiceState,
                                         packStatuses = packStatuses,
+                                        voskStatuses = voskStatuses,
                                         history = history,
                                         ttsStatus = ttsStatus,
                                         isAccessibilityConnected = isAccessibilityConnected,
@@ -282,6 +284,8 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         commandPreview = commandPreview,
                                         onMicTap = { viewModel.onMicTapped() },
                                         onToggleService = { viewModel.toggleWakeService() },
+                                        onDownloadVosk = { viewModel.downloadVoskPack(settings.voskVariant) },
+                                        onCancelVoskDownload = { viewModel.cancelDownload(settings.voskVariant.id) },
                                         onSelectSpeechLanguage = { viewModel.setActiveSpeechLanguage(it) },
                                         onRunTypedCommand = { viewModel.runTypedCommand(it) },
                                         onPreviewCommand = { viewModel.previewCommand(it) },
