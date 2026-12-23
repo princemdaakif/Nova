@@ -299,12 +299,12 @@ class SpeakerVerificationEngine(
         sampleRate: Int,
         variant: SpeakerModelVariant
     ): Result<FloatArray> = withContext(Dispatchers.IO) {
-        if (samples.size < sampleRate / 2) {
-            return@withContext Result.failure(IllegalArgumentException("Voice clip too short. Speak for at least 0.6s."))
+        if (samples.size < sampleRate / 4) {
+            return@withContext Result.failure(IllegalArgumentException("Voice clip too short. Speak for at least 0.3s."))
         }
         val trimmed = SpeakerMath.trimSilence(samples, sampleRate)
         val effective = when {
-            trimmed.size >= (sampleRate * 0.45f).toInt() -> trimmed
+            trimmed.size >= (sampleRate * 0.30f).toInt() -> trimmed
             else -> samples
         }
         val ext = getOrCreateExtractor(variant)

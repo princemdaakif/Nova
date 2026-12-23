@@ -215,7 +215,8 @@ fun HomeScreen(
                 voiceLockBadge = voiceLockBadge,
                 onMicTap = onMicTap,
                 onToggleService = onToggleService,
-                onOpenVoiceLock = onOpenVoiceLock
+                onOpenVoiceLock = onOpenVoiceLock,
+                onOpenLanguages = onOpenLanguages
             )
         }
 
@@ -623,11 +624,13 @@ private fun MicHeroCard(
     voiceLockBadge: String,
     onMicTap: () -> Unit,
     onToggleService: () -> Unit,
-    onOpenVoiceLock: () -> Unit
+    onOpenVoiceLock: () -> Unit,
+    onOpenLanguages: () -> Unit
 ) {
     val isCapturing = voiceState.engineState == VoiceEngineState.CAPTURING_COMMAND ||
         voiceState.engineState == VoiceEngineState.PROCESSING
-    val showPulse = isCapturing || voiceState.isServiceRunning
+    // Only run the infinite pulse animation during active capture/session so idle scrolling stays 60-120fps.
+    val showPulse = isCapturing || voiceState.isSessionActive
 
     Card(
         colors = CardDefaults.cardColors(
@@ -665,9 +668,17 @@ private fun MicHeroCard(
                             .clip(CircleShape)
                             .background(
                                 MaterialTheme.colorScheme.primary.copy(
-                                    alpha = if (isCapturing) 0.22f else 0.10f
+                                    alpha = if (isCapturing) 0.22f else 0.12f
                                 )
                             )
+                    )
+                } else if (voiceState.isServiceRunning) {
+                    // Static armed halo (zero animation overhead while waiting for "Nova")
+                    Box(
+                        modifier = Modifier
+                            .size(116.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
                     )
                 }
 
@@ -813,6 +824,17 @@ private fun MicHeroCard(
                             "${strings.startWakeService} (\"${settings.wakeWord}\")"
                         }
                     )
+                }
+            }
+
+            if (voiceState.isServiceRunning &&
+                voiceState.statusDetail.contains("download Vosk", ignoreCase = true)
+            ) {
+                TextButton(
+                    onClick = onOpenLanguages,
+                    modifier = Modifier.testTag("home_download_vosk_cta")
+                ) {
+                    Text("Download Vosk Pack for \"${settings.wakeWord}\"")
                 }
             }
         }

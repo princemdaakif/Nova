@@ -63,6 +63,8 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     val voiceState: StateFlow<VoiceUiRuntimeState> = app.voiceCoordinator.state
 
+    val micLevel: StateFlow<Float> = app.voiceCoordinator.micLevel
+
     val packStatuses: StateFlow<Map<String, PackStatus>> = app.languagePackRepository.packStatuses
 
     val voskStatuses: StateFlow<Map<String, PackStatus>> = app.languagePackRepository.voskStatuses
@@ -167,8 +169,20 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
             _uiMessage.value = "Grant Microphone permission in Setup to listen."
             return
         }
-        viewModelScope.launch {
-            app.voiceCoordinator.captureAndHandleCommand(fromWakeWord = false)
+        if (voiceState.value.isServiceRunning) {
+            // Route through the running foreground service so two AudioRecords never fight for the mic.
+            runCatching { NovaVoiceService.listenNow(app) }
+                .onFailure {
+                    viewModelScope.launch {
+                        app.voiceCoordinator.withExternalMic {
+                            app.voiceCoordinator.captureAndHandleCommand(fromWakeWord = false)
+                        }
+                    }
+                }
+        } else {
+            viewModelScope.launch {
+                app.voiceCoordinator.captureAndHandleCommand(fromWakeWord = false)
+            }
         }
     }
 
@@ -279,6 +293,10 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelPending() {
         app.voiceCoordinator.cancelPending()
+    }
+
+    fun endActiveSession() {
+        app.voiceCoordinator.endSession("Say \"${settings.value.wakeWord}\" anytime.")
     }
 
     fun pickDisambiguation(oneBasedIndex: Int) {
@@ -491,11 +509,13 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
         }
         _isRecordingClip.value = true
         return try {
-            val clipRes = app.speakerEngine.recordClip(maxDurationMs = 4500L) { level ->
-                _recordingLevel.value = level
+            app.voiceCoordinator.withExternalMic {
+                val clipRes = app.speakerEngine.recordClip(maxDurationMs = 4500L) { level ->
+                    _recordingLevel.value = level
+                }
+                val samples = clipRes.getOrElse { return@withExternalMic Result.failure(it) }
+                app.speakerEngine.extractEmbedding(samples, 16000, settings.value.speakerModelVariant)
             }
-            val samples = clipRes.getOrElse { return Result.failure(it) }
-            app.speakerEngine.extractEmbedding(samples, 16000, settings.value.speakerModelVariant)
         } finally {
             _isRecordingClip.value = false
             _recordingLevel.value = 0f
@@ -539,20 +559,22 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isRecordingClip.value = true
             try {
-                val clip = app.speakerEngine.recordClip(maxDurationMs = 3500L) { level ->
-                    _recordingLevel.value = level
+                app.voiceCoordinator.withExternalMic {
+                    val clip = app.speakerEngine.recordClip(maxDurationMs = 3500L) { level ->
+                        _recordingLevel.value = level
+                    }
+                    val samples = clip.getOrElse {
+                        _uiMessage.value = it.message ?: "Recording failed."
+                        return@withExternalMic
+                    }
+                    val s = settings.value
+                    _lastVoiceTestResult.value = app.speakerEngine.verifyAudio(
+                        samples = samples,
+                        sampleRate = 16000,
+                        variant = s.speakerModelVariant,
+                        threshold = s.voiceLockStrictness
+                    )
                 }
-                val samples = clip.getOrElse {
-                    _uiMessage.value = it.message ?: "Recording failed."
-                    return@launch
-                }
-                val s = settings.value
-                _lastVoiceTestResult.value = app.speakerEngine.verifyAudio(
-                    samples = samples,
-                    sampleRate = 16000,
-                    variant = s.speakerModelVariant,
-                    threshold = s.voiceLockStrictness
-                )
             } finally {
                 _isRecordingClip.value = false
                 _recordingLevel.value = 0f
@@ -681,17 +703,19 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
             _comparisonResults.value = emptyList()
             try {
                 _uiMessage.value = "Speak a mixed sentence for 4 seconds..."
-                val clip = app.speakerEngine.recordClip(maxDurationMs = 4500L) { level ->
-                    _recordingLevel.value = level
-                }
-                val samples = clip.getOrElse {
-                    _uiMessage.value = it.message ?: "Recording failed."
-                    return@launch
-                }
-                val results = app.sherpaEngine.compareInstalledModels(samples, 16000)
-                _comparisonResults.value = results
-                if (results.isEmpty()) {
-                    _uiMessage.value = "Download at least one Whisper/Hinglish or Hindi/Urdu pack first."
+                app.voiceCoordinator.withExternalMic {
+                    val clip = app.speakerEngine.recordClip(maxDurationMs = 4500L) { level ->
+                        _recordingLevel.value = level
+                    }
+                    val samples = clip.getOrElse {
+                        _uiMessage.value = it.message ?: "Recording failed."
+                        return@withExternalMic
+                    }
+                    val results = app.sherpaEngine.compareInstalledModels(samples, 16000)
+                    _comparisonResults.value = results
+                    if (results.isEmpty()) {
+                        _uiMessage.value = "Download at least one Whisper/Hinglish or Hindi/Urdu pack first."
+                    }
                 }
             } finally {
                 _isComparingModels.value = false

@@ -31,8 +31,14 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        (application as? NovaApplication)?.voiceCoordinator?.setAppInForeground(true)
         viewModel.refreshEnvironment()
         viewModel.ensureWakeServiceStarted(showMissingMicError = false, ignoreManualStop = false)
+    }
+
+    override fun onPause() {
+        (application as? NovaApplication)?.voiceCoordinator?.setAppInForeground(false)
+        super.onPause()
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

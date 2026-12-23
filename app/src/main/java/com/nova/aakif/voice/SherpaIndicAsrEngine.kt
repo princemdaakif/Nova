@@ -16,9 +16,9 @@ import com.nova.aakif.data.repository.LanguagePackRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import java.util.ArrayList
 import kotlin.math.sqrt
 
 data class CapturedSpeechResult(
@@ -207,7 +207,8 @@ class SherpaIndicAsrEngine(
         pauseTimeoutMs: Long = 1500L,
         maxDurationMs: Long = 10000L,
         onPartial: (String) -> Unit = {},
-        onStatus: (String) -> Unit = {}
+        onStatus: (String) -> Unit = {},
+        onAudioLevel: (Float) -> Unit = {}
     ): Result<CapturedSpeechResult> = withContext(Dispatchers.IO) {
         val rec = getOrCreateRecognizer(languageCode)
             ?: return@withContext Result.failure(
@@ -224,32 +225,38 @@ class SherpaIndicAsrEngine(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
 
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            return@withContext Result.failure(t)
-        }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { recorder.release() }
-            return@withContext Result.failure(IllegalStateException("Microphone unavailable"))
-        }
+        val recorder = openAudioRecorder(sampleRate, minBuf * 2)
+            ?: return@withContext Result.failure(IllegalStateException("Microphone unavailable"))
 
         val maxBufferedSamples = sampleRate * 15
-        val collected = ArrayList<Float>(sampleRate * 6)
-        val preRoll = ArrayDeque<Float>(sampleRate / 2)
+        var collected = FloatArray(sampleRate * 6)
+        var collectedSize = 0
+        val preRollCap = (sampleRate * 4) / 10 // 0.4s ring buffer
+        val preRoll = FloatArray(preRollCap)
+        var preRollIdx = 0
+        var preRollCount = 0
+
         val readBuf = ShortArray(1536) // ~96ms (multiple of 512 for Silero VAD)
+        val chunkBuf = FloatArray(1536)
         val startMs = System.currentTimeMillis()
         var lastSpeechMs = startMs
         var lastPartialDecodeMs = startMs
         var heardSpeech = false
         var ambientNoiseRms = 0.008f
+        var readErrors = 0
+
+        fun appendToCollected(src: FloatArray, offset: Int, len: Int) {
+            val avail = maxBufferedSamples - collectedSize
+            if (avail <= 0 || len <= 0) return
+            val toCopy = len.coerceAtMost(avail)
+            val needed = collectedSize + toCopy
+            if (needed > collected.size) {
+                val grown = (collected.size * 2).coerceAtLeast(needed).coerceAtMost(maxBufferedSamples)
+                collected = collected.copyOf(grown)
+            }
+            System.arraycopy(src, offset, collected, collectedSize, toCopy)
+            collectedSize += toCopy
+        }
 
         try {
             recorder.startRecording()
@@ -258,58 +265,66 @@ class SherpaIndicAsrEngine(
                 if (now - startMs > maxDurationMs) break
 
                 val read = recorder.read(readBuf, 0, readBuf.size)
-                if (read <= 0) continue
+                if (read <= 0) {
+                    readErrors++
+                    if (readErrors >= 20) break
+                    delay(25L)
+                    continue
+                }
+                readErrors = 0
 
-                val chunk = FloatArray(read)
                 var sumSq = 0.0
                 for (i in 0 until read) {
                     val sample = readBuf[i] / 32768.0f
-                    chunk[i] = sample
+                    chunkBuf[i] = sample
                     sumSq += sample.toDouble() * sample.toDouble()
                 }
                 val chunkRms = sqrt(sumSq / read.coerceAtLeast(1)).toFloat()
+                onAudioLevel((chunkRms / 0.14f).coerceIn(0f, 1f))
 
-                val isSpeech = vadEngine.isSpeechChunk(chunk, vadSensitivity, ambientNoiseRms)
+                val chunkSlice = if (read == chunkBuf.size) chunkBuf else chunkBuf.copyOf(read)
+                val isSpeech = vadEngine.isSpeechChunk(chunkSlice, vadSensitivity, ambientNoiseRms.coerceAtMost(0.015f))
                 if (!heardSpeech) {
-                    // Maintain 0.4s pre-roll so the first syllable isn't clipped
-                    for (s in chunk) {
-                        if (preRoll.size >= (sampleRate * 4) / 10) preRoll.removeFirst()
-                        preRoll.addLast(s)
-                    }
-                    // Slowly adapt ambient noise floor during silence
                     if (!isSpeech) {
+                        for (i in 0 until read) {
+                            preRoll[preRollIdx] = chunkBuf[i]
+                            preRollIdx = (preRollIdx + 1) % preRollCap
+                            if (preRollCount < preRollCap) preRollCount++
+                        }
                         ambientNoiseRms = (ambientNoiseRms * 0.85f) + (chunkRms * 0.15f)
                     } else {
                         heardSpeech = true
                         lastSpeechMs = now
-                        collected.addAll(preRoll)
-                        preRoll.clear()
-                        collected.addAll(chunk.toList())
+                        if (preRollCount > 0) {
+                            val startSlot = (preRollIdx - preRollCount + preRollCap) % preRollCap
+                            val firstLen = (preRollCap - startSlot).coerceAtMost(preRollCount)
+                            appendToCollected(preRoll, startSlot, firstLen)
+                            val rem = preRollCount - firstLen
+                            if (rem > 0) appendToCollected(preRoll, 0, rem)
+                            preRollCount = 0
+                            preRollIdx = 0
+                        }
+                        appendToCollected(chunkBuf, 0, read)
                         onStatus("Listening...")
                     }
                     if (!heardSpeech && (now - startMs > 5000L)) {
                         break
                     }
                 } else {
-                    if (collected.size < maxBufferedSamples) {
-                        val remaining = (maxBufferedSamples - collected.size).coerceAtMost(chunk.size)
-                        for (i in 0 until remaining) {
-                            collected.add(chunk[i])
-                        }
-                    }
+                    appendToCollected(chunkBuf, 0, read)
                     if (isSpeech) {
                         lastSpeechMs = now
                     }
                     // Stream live preview text every ~950ms while user is speaking
-                    if (now - lastPartialDecodeMs >= 950L && collected.size >= sampleRate / 2) {
+                    if (now - lastPartialDecodeMs >= 950L && collectedSize >= sampleRate / 2) {
                         lastPartialDecodeMs = now
                         val preview = runCatching {
-                            decodeFloatArray(rec, collected.toFloatArray(), sampleRate)
+                            decodeFloatArray(rec, collected.copyOf(collectedSize), sampleRate)
                         }.getOrDefault("")
                         if (preview.isNotBlank()) onPartial(preview)
                     }
                     // Honor user pause-time slider (default 1.5s) so pauses/"umm" don't cut speech off
-                    if (now - lastSpeechMs > pauseTimeoutMs || collected.size >= maxBufferedSamples) {
+                    if (now - lastSpeechMs > pauseTimeoutMs || collectedSize >= maxBufferedSamples) {
                         break
                     }
                 }
@@ -319,20 +334,45 @@ class SherpaIndicAsrEngine(
             if (t is OutOfMemoryError) release()
             return@withContext Result.failure(t)
         } finally {
+            onAudioLevel(0f)
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
         }
 
-        if (!heardSpeech || collected.size < sampleRate / 4) {
+        if (!heardSpeech || collectedSize < sampleRate / 4) {
             return@withContext Result.success(CapturedSpeechResult(""))
         }
 
         onStatus("Processing speech...")
-        val floatArray = collected.toFloatArray()
+        val floatArray = collected.copyOf(collectedSize)
         return@withContext runCatching {
             val text = decodeFloatArray(rec, floatArray, sampleRate)
             CapturedSpeechResult(text = text, audioSamples = floatArray, sampleRate = sampleRate)
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openAudioRecorder(sampleRate: Int, bufferSize: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            val rec = runCatching {
+                AudioRecord(
+                    source,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            }.getOrNull() ?: continue
+            if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                return rec
+            }
+            runCatching { rec.release() }
+        }
+        return null
     }
 
     private fun decodeFloatArray(rec: OfflineRecognizer, samples: FloatArray, sampleRate: Int): String {

@@ -69,9 +69,50 @@ class NovaVoiceCoordinator(
     private val _state = MutableStateFlow(VoiceUiRuntimeState())
     val state: StateFlow<VoiceUiRuntimeState> = _state.asStateFlow()
 
+    private val _micLevel = MutableStateFlow(0f)
+    val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
+
+    @Volatile
+    var isAppInForeground: Boolean = false
+        private set
+
+    @Volatile
+    var isExternalMicBusy: Boolean = false
+        private set
+
     private val captureMutex = Mutex()
     private var lastFailedUtterance: String = ""
     private var lastFailedAtMs: Long = 0L
+    private var lastMicLevelEmitMs: Long = 0L
+
+    fun setAppInForeground(inForeground: Boolean) {
+        isAppInForeground = inForeground
+    }
+
+    fun updateMicLevel(level: Float, force: Boolean = false) {
+        val clamped = level.coerceIn(0f, 1f)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (force || (now - lastMicLevelEmitMs) >= 55L || (clamped == 0f && _micLevel.value != 0f)) {
+            lastMicLevelEmitMs = now
+            _micLevel.value = clamped
+        }
+    }
+
+    /**
+     * Suspends background wake-word AudioRecord cleanly while an in-app recorder
+     * (voice enrollment, Test My Voice, or model comparison) owns the microphone.
+     */
+    suspend fun <T> withExternalMic(block: suspend () -> T): T {
+        isExternalMicBusy = true
+        // Give NovaVoiceService loop one short audio read cycle to release AudioRecord cleanly
+        delay(180L)
+        return try {
+            block()
+        } finally {
+            updateMicLevel(0f, force = true)
+            isExternalMicBusy = false
+        }
+    }
 
     fun setServiceRunning(running: Boolean, detail: String? = null) {
         _state.value = _state.value.copy(
@@ -212,7 +253,8 @@ class NovaVoiceCoordinator(
                         vadSensitivity = settings.vadSensitivity,
                         pauseTimeoutMs = settings.pauseTimeoutMs,
                         onPartial = ::updatePartial,
-                        onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
+                        onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) },
+                        onAudioLevel = ::updateMicLevel
                     )
                     res to "${bestMixed.displayName}${if (voiceLockActive) " + Voice Lock" else ""}"
                 } else if (languagePackRepository.getSherpaModelPaths("hi") != null) {
@@ -221,7 +263,8 @@ class NovaVoiceCoordinator(
                         vadSensitivity = settings.vadSensitivity,
                         pauseTimeoutMs = settings.pauseTimeoutMs,
                         onPartial = ::updatePartial,
-                        onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
+                        onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) },
+                        onAudioLevel = ::updateMicLevel
                     )
                     res to "IndicConformer HI Fallback"
                 } else if (languagePackRepository.getSherpaModelPaths("ur") != null) {
@@ -230,7 +273,8 @@ class NovaVoiceCoordinator(
                         vadSensitivity = settings.vadSensitivity,
                         pauseTimeoutMs = settings.pauseTimeoutMs,
                         onPartial = ::updatePartial,
-                        onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
+                        onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) },
+                        onAudioLevel = ::updateMicLevel
                     )
                     res to "IndicConformer UR Fallback"
                 } else {
@@ -244,7 +288,8 @@ class NovaVoiceCoordinator(
                         variant = settings.voskVariant,
                         vadSensitivity = settings.vadSensitivity,
                         silenceTimeoutMs = settings.pauseTimeoutMs,
-                        onPartial = ::updatePartial
+                        onPartial = ::updatePartial,
+                        onAudioLevel = ::updateMicLevel
                     )
                     voskRes to "Vosk Offline + Voice Lock"
                 } else if (voiceLockActive && languagePackRepository.getSherpaModelPaths("en") != null) {
@@ -253,7 +298,8 @@ class NovaVoiceCoordinator(
                         vadSensitivity = settings.vadSensitivity,
                         pauseTimeoutMs = settings.pauseTimeoutMs,
                         onPartial = ::updatePartial,
-                        onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
+                        onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) },
+                        onAudioLevel = ::updateMicLevel
                     )
                     sherpaRes to "Sherpa-ONNX + Voice Lock"
                 } else if (!voiceLockActive) {
@@ -269,7 +315,8 @@ class NovaVoiceCoordinator(
                             variant = settings.voskVariant,
                             vadSensitivity = settings.vadSensitivity,
                             silenceTimeoutMs = settings.pauseTimeoutMs,
-                            onPartial = ::updatePartial
+                            onPartial = ::updatePartial,
+                            onAudioLevel = ::updateMicLevel
                         )
                         voskRes to "Vosk Offline"
                     } else if (languagePackRepository.getSherpaModelPaths("en") != null) {
@@ -278,7 +325,8 @@ class NovaVoiceCoordinator(
                             vadSensitivity = settings.vadSensitivity,
                             pauseTimeoutMs = settings.pauseTimeoutMs,
                             onPartial = ::updatePartial,
-                            onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
+                            onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) },
+                            onAudioLevel = ::updateMicLevel
                         )
                         sherpaRes to "Sherpa-ONNX"
                     } else {
@@ -303,10 +351,12 @@ class NovaVoiceCoordinator(
                     vadSensitivity = settings.vadSensitivity,
                     pauseTimeoutMs = settings.pauseTimeoutMs,
                     onPartial = ::updatePartial,
-                    onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
+                    onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) },
+                    onAudioLevel = ::updateMicLevel
                 )
                 res to if (voiceLockActive) "Sherpa IndicConformer + Voice Lock" else "Sherpa IndicConformer"
             }
+            updateMicLevel(0f, force = true)
 
             var captured = captureResult.getOrElse { err ->
                 if (!inContinuousSession) {

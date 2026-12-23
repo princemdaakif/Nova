@@ -83,6 +83,13 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    jniLibs {
+      // Compresses native .so engines (sherpa-onnx, onnxruntime, vosk, mediapipe) inside the APK
+      // for a dramatically smaller download/share size while preserving every feature.
+      useLegacyPackaging = true
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

@@ -165,6 +165,11 @@ class NovaVoiceService : Service() {
         partialCaption: String = "",
         confirmPrompt: String? = null
     ) {
+        // Inside Nova, the GPU-accelerated SiriWakeOverlay renders natively in Compose.
+        if (app.voiceCoordinator.isAppInForeground) {
+            hideMicIndicatorEverywhere()
+            return
+        }
         val onTapPill: () -> Unit = {
             app.voiceCoordinator.endSession("Session ended.")
             hideMicIndicatorEverywhere()
@@ -245,6 +250,13 @@ class NovaVoiceService : Service() {
                     continue
                 }
 
+                // Pause listening cleanly while in-app recorders (Voice Lock enrollment / test / compare) own the mic
+                if (app.voiceCoordinator.isExternalMicBusy) {
+                    hideMicIndicatorEverywhere()
+                    delay(300L)
+                    continue
+                }
+
                 // Refresh screen lock state
                 screenOffOrLocked = isDeviceLockedOrOff()
 
@@ -273,9 +285,11 @@ class NovaVoiceService : Service() {
                     variant = activeVoskVariant,
                     vadSensitivity = settings.vadSensitivity,
                     pauseTimeoutMs = settings.pauseTimeoutMs,
-                    shouldPause = { isCallInProgress() }
+                    shouldPause = { isCallInProgress() || app.voiceCoordinator.isExternalMicBusy },
+                    isForceOpenGate = { app.voiceCoordinator.isAppInForeground },
+                    onAudioLevel = { app.voiceCoordinator.updateMicLevel(it) }
                 ) { wakeAudio, tailOnlyAudio, inlineCommand ->
-                    if (isCallInProgress()) return@listenForWakeWord
+                    if (isCallInProgress() || app.voiceCoordinator.isExternalMicBusy) return@listenForWakeWord
 
                     val allowed = app.voiceCoordinator.verifyWakeWordSpeaker(wakeAudio)
                     if (!allowed) return@listenForWakeWord
@@ -515,10 +529,10 @@ class NovaVoiceService : Service() {
 
     private fun playWakeChime() {
         runCatching {
-            val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
-            tg.startTone(ToneGenerator.TONE_PROP_BEEP, 130)
+            val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 38)
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP, 70)
             serviceScope.launch {
-                delay(200L)
+                delay(140L)
                 runCatching { tg.release() }
             }
         }

@@ -48,6 +48,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.nova.aakif.BuildConfig
 import com.nova.aakif.data.model.LanguageCatalog
+import com.nova.aakif.ui.components.SiriWakeOverlay
 import com.nova.aakif.ui.i18n.UiStringCatalog
 import com.nova.aakif.ui.screens.CommandJsonEditorScreen
 import com.nova.aakif.ui.screens.HomeScreen
@@ -96,6 +97,31 @@ private fun NovaSnackbarObserver(
             viewModel.clearMessage()
         }
     }
+}
+
+@Composable
+private fun SiriWakeOverlayHost(
+    viewModel: NovaViewModel,
+    modifier: Modifier = Modifier
+) {
+    val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+    val isActive = voiceState.engineState == com.nova.aakif.voice.VoiceEngineState.CAPTURING_COMMAND ||
+        voiceState.engineState == com.nova.aakif.voice.VoiceEngineState.PROCESSING ||
+        voiceState.isSessionActive ||
+        voiceState.pendingConfirmation != null
+    val micLevel = if (isActive) {
+        viewModel.micLevel.collectAsStateWithLifecycle().value
+    } else {
+        0f
+    }
+    SiriWakeOverlay(
+        voiceState = voiceState,
+        micLevelProvider = { micLevel },
+        onStop = { viewModel.endActiveSession() },
+        onConfirm = { viewModel.confirmPending() },
+        onCancel = { viewModel.cancelPending() },
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -452,6 +478,12 @@ fun NovaApp(viewModel: NovaViewModel) {
                         }
                     }
                 }
+
+                // Isolated host so live mic levels only redraw the bottom orb/waves, never sibling screens.
+                SiriWakeOverlayHost(
+                    viewModel = viewModel,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
         }
     }

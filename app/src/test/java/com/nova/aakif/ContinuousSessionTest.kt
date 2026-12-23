@@ -97,5 +97,20 @@ class ContinuousSessionTest {
 
         val (m5, _) = ContinuousSessionHelper.findWakeInUtterance("this innovation is cool", "Hey Nova", regexes)
         assertFalse(m5)
+
+        val (m6, cmd6) = ContinuousSessionHelper.findWakeInUtterance("nover open camera", "Hey Nova", regexes)
+        assertTrue(m6)
+        assertEquals("open camera", cmd6)
+
+        val (m7, cmd7) = ContinuousSessionHelper.findWakeInUtterance("nora whatsapp kholo", "Hey Nova", regexes)
+        assertTrue(m7)
+        assertEquals("whatsapp kholo", cmd7)
+
+        val (m8, _) = ContinuousSessionHelper.findWakeInUtterance("hey nora", "Hey Nova", regexes)
+        assertTrue(m8)
+
+        val (m9, cmd9) = ContinuousSessionHelper.findWakeInUtterance("ok noah scroll down", "Hey Nova", regexes)
+        assertTrue(m9)
+        assertEquals("scroll down", cmd9)
     }
 }

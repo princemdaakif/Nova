@@ -126,6 +126,8 @@ class VoskWakeWordEngine(
         vadSensitivity: Float = 0.50f,
         pauseTimeoutMs: Long = 1400L,
         shouldPause: () -> Boolean = { false },
+        isForceOpenGate: () -> Boolean = { false },
+        onAudioLevel: (Float) -> Unit = {},
         onWakeDetected: suspend (wakeAudioSamples: FloatArray, tailOnlyAudio: FloatArray, inlineCommand: String) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
         val model = ensureModelLoaded(variant) ?: return@withContext false
@@ -221,24 +223,34 @@ class VoskWakeWordEngine(
                     }
                 }
                 val rms = sqrt(sumSq / read.coerceAtLeast(1)).toFloat()
+                // Cap ambient noise used by the idle gate so fans/AC never starve "Nova" or "Hey Nova"
+                val cappedAmbient = ambientRms.coerceAtMost(0.012f)
                 val rmsThreshold = maxOf(
-                    ambientRms * 1.45f,
-                    SileroVadEngine.sensitivityToEnergyThreshold(vadSensitivity) * 0.72f,
-                    0.0055f
+                    cappedAmbient * 1.22f,
+                    SileroVadEngine.sensitivityToEnergyThreshold(vadSensitivity) * 0.60f,
+                    0.0040f
                 )
                 val rmsActive = rms >= rmsThreshold
                 val now = System.currentTimeMillis()
                 if (rmsActive) {
                     lastRmsActiveMs = now
                 } else if (!capturingTail) {
-                    ambientRms = (ambientRms * 0.92f) + (rms * 0.08f)
+                    ambientRms = (ambientRms * 0.94f) + (rms * 0.06f)
                 }
 
-                // Skip heavy Silero VAD + Vosk CPU decoding during prolonged silence.
+                if (capturingTail || rmsActive) {
+                    onAudioLevel((rms / 0.14f).coerceIn(0f, 1f))
+                } else {
+                    onAudioLevel(0f)
+                }
+
+                val forceOpen = isForceOpenGate()
+                // Skip heavy Silero VAD + Vosk CPU decoding during prolonged background silence.
+                // When the user is inside Nova (forceOpen), keep Vosk responsive for instant "Nova" wake-up.
                 val shouldRunVad = capturingTail || rmsActive || (now < voskActiveUntilMs)
                 val speech = if (shouldRunVad) {
                     val slice = if (read == chunkCap) floatChunk else floatChunk.copyOf(read)
-                    vadEngine.isSpeechChunk(slice, vadSensitivity, ambientRms)
+                    vadEngine.isSpeechChunk(slice, vadSensitivity, cappedAmbient)
                 } else {
                     false
                 }
@@ -246,7 +258,7 @@ class VoskWakeWordEngine(
                     lastSpeechMs = now
                 }
 
-                val feedVosk = capturingTail || rmsActive || speech || (now < voskActiveUntilMs)
+                val feedVosk = forceOpen || capturingTail || rmsActive || speech || (now < voskActiveUntilMs)
                 if (!feedVosk) {
                     if (voskNeedsReset) {
                         runCatching { recognizer.reset() }
@@ -384,6 +396,7 @@ class VoskWakeWordEngine(
             if (t is CancellationException) throw t
             false
         } finally {
+            onAudioLevel(0f)
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
             runCatching { recognizer.close() }
@@ -420,7 +433,8 @@ class VoskWakeWordEngine(
         vadSensitivity: Float = 0.50f,
         maxDurationMs: Long = 10000L,
         silenceTimeoutMs: Long = 1500L,
-        onPartial: (String) -> Unit = {}
+        onPartial: (String) -> Unit = {},
+        onAudioLevel: (Float) -> Unit = {}
     ): Result<CapturedSpeechResult> = withContext(Dispatchers.IO) {
         val model = ensureModelLoaded(variant)
             ?: return@withContext Result.failure(IllegalStateException("Vosk English model not downloaded"))
@@ -481,6 +495,7 @@ class VoskWakeWordEngine(
                     if (heardSpeech) collected.add(f)
                 }
                 val chunkRms = sqrt(sumSq / read.coerceAtLeast(1)).toFloat()
+                onAudioLevel((chunkRms / 0.14f).coerceIn(0f, 1f))
                 val slice = if (read == chunkCap) chunk else chunk.copyOf(read)
                 val speech = vadEngine.isSpeechChunk(slice, vadSensitivity, ambientRms)
                 if (speech) {
@@ -524,6 +539,7 @@ class VoskWakeWordEngine(
             if (t is CancellationException) throw t
             Result.failure(t)
         } finally {
+            onAudioLevel(0f)
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
             runCatching { recognizer.close() }
