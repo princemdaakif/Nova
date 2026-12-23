@@ -62,12 +62,30 @@ class NovaAccessibilityService : AccessibilityService() {
         overlayManager?.showTransientBanner(msg)
     }
 
-    fun showMicIndicator(label: String, isActiveSession: Boolean, isPaused: Boolean = false) {
+    fun showMicIndicator(
+        label: String,
+        isActiveSession: Boolean,
+        isPaused: Boolean = false,
+        partialCaption: String = "",
+        confirmPrompt: String? = null,
+        onPillTap: (() -> Unit)? = null,
+        onConfirmTap: (() -> Unit)? = null,
+        onCancelTap: (() -> Unit)? = null
+    ) {
         if (checkSafety().isSensitive) {
             overlayManager?.hideMicIndicator()
             return
         }
-        overlayManager?.showMicIndicator(label, isActiveSession, isPaused)
+        overlayManager?.showMicIndicator(
+            label = label,
+            isActiveSession = isActiveSession,
+            isPaused = isPaused,
+            partialCaption = partialCaption,
+            confirmPrompt = confirmPrompt,
+            onPillTap = onPillTap,
+            onConfirmTap = onConfirmTap,
+            onCancelTap = onCancelTap
+        )
     }
 
     fun hideMicIndicator() {

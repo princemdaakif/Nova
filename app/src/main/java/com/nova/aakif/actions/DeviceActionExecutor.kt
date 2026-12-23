@@ -16,12 +16,15 @@ import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.nova.aakif.accessibility.NovaAccessibilityService
 import com.nova.aakif.accessibility.NumberedNode
+import com.nova.aakif.data.local.NovaLocalToolsProcessor
+import com.nova.aakif.data.local.NovaLocalToolsStore
 import com.nova.aakif.data.local.NovaPreferences
 import com.nova.aakif.data.local.UserDictionaryProcessor
 import com.nova.aakif.data.local.UserDictionaryStore
 import com.nova.aakif.voice.BiometricGate
 import com.nova.aakif.voice.MediaAction
 import com.nova.aakif.voice.NovaIntent
+import com.nova.aakif.voice.NovaNotificationListenerService
 import com.nova.aakif.voice.TransliterationMatcher
 import com.nova.aakif.voice.VolumeDirection
 import kotlinx.coroutines.Dispatchers
@@ -112,7 +115,8 @@ class DeviceActionExecutor(
     private val context: Context,
     private val preferences: NovaPreferences,
     private val systemSettingsController: SystemSettingsController = SystemSettingsController(context),
-    private val userDictionaryStore: UserDictionaryStore? = null
+    private val userDictionaryStore: UserDictionaryStore? = null,
+    private val localToolsStore: NovaLocalToolsStore? = null
 ) {
 
     private fun requireUnlockedForRisky(actionLabel: String): ExecutionOutcome? {
@@ -285,6 +289,54 @@ class DeviceActionExecutor(
                 requireUnlockedForRisky("share a photo")?.let { return it }
                 preparePhotoShare(intent.contactQuery)
             }
+            is NovaIntent.ReadNotifications -> {
+                if (!NovaNotificationListenerService.isConnected.value) {
+                    val expected = android.content.ComponentName(context, NovaNotificationListenerService::class.java).flattenToString()
+                    val enabledList = android.provider.Settings.Secure.getString(
+                        context.contentResolver,
+                        "enabled_notification_listeners"
+                    ).orEmpty()
+                    val msg = if (enabledList.split(":").any { it.equals(expected, ignoreCase = true) }) {
+                        "Notification Access is enabled, waiting for Android to reconnect. Try toggling it off and on if needed."
+                    } else {
+                        "Enable Notification Access in Setup to read notifications on demand."
+                    }
+                    return ExecutionOutcome(false, msg)
+                }
+                val items = NovaNotificationListenerService.recentNotifications(intent.appQuery, limit = 5)
+                if (items.isEmpty()) {
+                    val scope = if (intent.appQuery.isNullOrBlank()) "" else " from ${intent.appQuery}"
+                    ExecutionOutcome(true, "No recent non-sensitive notifications$scope.")
+                } else {
+                    // SECURITY: Untrusted notification text is read aloud strictly as content — never re-parsed as commands.
+                    val summary = items.joinToString(". ") { n ->
+                        val body = listOf(n.title, n.text).filter { it.isNotBlank() }.joinToString(": ")
+                        "${n.appLabel}: $body"
+                    }
+                    ExecutionOutcome(true, "Recent notifications: $summary")
+                }
+            }
+            is NovaIntent.SaveNote -> {
+                val store = localToolsStore ?: return ExecutionOutcome(false, "Offline notes store is unavailable.")
+                store.addNote(intent.text)
+                ExecutionOutcome(true, "Saved note: \"${intent.text}\".")
+            }
+            NovaIntent.ReadNotes -> {
+                val notes = localToolsStore?.snapshot()?.notes.orEmpty().take(5)
+                if (notes.isEmpty()) {
+                    ExecutionOutcome(true, "You have no saved notes yet.")
+                } else {
+                    val summary = notes.mapIndexed { idx, n -> "${idx + 1}. ${n.text}" }.joinToString(". ")
+                    ExecutionOutcome(true, "Saved notes: $summary")
+                }
+            }
+            is NovaIntent.CreateReminder -> {
+                val store = localToolsStore ?: return ExecutionOutcome(false, "Offline reminders store is unavailable.")
+                val triggerMs = NovaLocalToolsProcessor.parseRelativeReminderMs(intent.timeHint)
+                    ?: return ExecutionOutcome(false, "Could not understand reminder time \"${intent.timeHint}\". Try \"in 10 minutes\".")
+                store.addReminder(intent.text, triggerMs)
+                ExecutionOutcome(true, "Reminder set (${intent.timeHint}): \"${intent.text}\".")
+            }
 
             is NovaIntent.Unknown -> {
                 if (intent.text.isBlank()) {
@@ -376,6 +428,14 @@ class DeviceActionExecutor(
 
     private suspend fun openAppByQuery(query: String): ExecutionOutcome = withContext(Dispatchers.IO) {
         val apps = loadLaunchableApps()
+        val aliases = localToolsStore?.snapshot()?.appAliases.orEmpty()
+        val matchedAlias = NovaLocalToolsProcessor.resolveAppAlias(query, aliases)
+        if (matchedAlias != null) {
+            val byPkg = apps.firstOrNull { it.packageName == matchedAlias.packageName && matchedAlias.packageName.isNotBlank() }
+                ?: TransliterationMatcher.findBestMatches(matchedAlias.appName, apps, { it.label }, threshold = 0.56)
+                    .firstOrNull()?.first
+            if (byPkg != null) return@withContext launchApp(byPkg)
+        }
         val matches = TransliterationMatcher.findBestMatches(query, apps, { it.label }, threshold = 0.56)
         if (matches.isEmpty()) {
             return@withContext ExecutionOutcome(false, "Could not find an app matching \"$query\".")
@@ -642,7 +702,10 @@ class DeviceActionExecutor(
         }
         return runCatching {
             context.startActivity(intent)
-            ExecutionOutcome(true, if (hour != null) String.format("Alarm screen opened for %02d:%02d", hour, minute) else "Opened Alarms")
+            ExecutionOutcome(
+                true,
+                if (hour != null) String.format(java.util.Locale.US, "Alarm screen opened for %02d:%02d", hour, minute) else "Opened Alarms"
+            )
         }.getOrElse {
             ExecutionOutcome(false, "No Clock/Alarm app available.")
         }
@@ -650,7 +713,8 @@ class DeviceActionExecutor(
 
     private fun toggleTorch(enable: Boolean): ExecutionOutcome {
         return runCatching {
-            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cm = context.getSystemService(CameraManager::class.java)
+                ?: return ExecutionOutcome(false, "Camera service unavailable on this device.")
             val cameraId = cm.cameraIdList.firstOrNull { id ->
                 cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             } ?: return ExecutionOutcome(false, "No camera flash available on this device.")
@@ -662,7 +726,8 @@ class DeviceActionExecutor(
     }
 
     private fun adjustVolume(direction: VolumeDirection): ExecutionOutcome {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val am = context.getSystemService(AudioManager::class.java)
+            ?: return ExecutionOutcome(false, "Audio service unavailable.")
         return runCatching {
             when (direction) {
                 VolumeDirection.UP -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
@@ -681,7 +746,8 @@ class DeviceActionExecutor(
     }
 
     private fun controlMedia(action: MediaAction): ExecutionOutcome {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val am = context.getSystemService(AudioManager::class.java)
+            ?: return ExecutionOutcome(false, "Audio service unavailable.")
         val keyCode = when (action) {
             MediaAction.PLAY -> KeyEvent.KEYCODE_MEDIA_PLAY
             MediaAction.PAUSE -> KeyEvent.KEYCODE_MEDIA_PAUSE

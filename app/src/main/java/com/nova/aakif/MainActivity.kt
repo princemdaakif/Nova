@@ -40,8 +40,11 @@ class MainActivity : FragmentActivity() {
                 viewModel.toggleWakeService()
             }
             Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND -> {
-                viewModel.onMicTapped()
-                runCatching { NovaVoiceService.listenNow(this) }
+                if (viewModel.voiceState.value.isServiceRunning) {
+                    runCatching { NovaVoiceService.listenNow(this) }
+                } else {
+                    viewModel.onMicTapped()
+                }
             }
         }
     }

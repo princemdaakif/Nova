@@ -8,6 +8,8 @@ import com.nova.aakif.accessibility.NovaAccessibilityService
 import com.nova.aakif.actions.DeviceActionExecutor
 import com.nova.aakif.actions.DisambiguationRequest
 import com.nova.aakif.actions.PendingConfirmation
+import com.nova.aakif.data.local.NovaLocalToolsProcessor
+import com.nova.aakif.data.local.NovaLocalToolsStore
 import com.nova.aakif.data.local.NovaPreferences
 import com.nova.aakif.data.local.UserDictionaryStore
 import com.nova.aakif.data.model.LanguageCatalog
@@ -61,12 +63,15 @@ class NovaVoiceCoordinator(
     private val ttsManager: NovaTtsManager,
     private val actionExecutor: DeviceActionExecutor,
     private val userDictionaryStore: UserDictionaryStore? = null,
-    private val gemmaEngine: OnDeviceGemmaEngine? = null
+    private val gemmaEngine: OnDeviceGemmaEngine? = null,
+    private val localToolsStore: NovaLocalToolsStore? = null
 ) {
     private val _state = MutableStateFlow(VoiceUiRuntimeState())
     val state: StateFlow<VoiceUiRuntimeState> = _state.asStateFlow()
 
     private val captureMutex = Mutex()
+    private var lastFailedUtterance: String = ""
+    private var lastFailedAtMs: Long = 0L
 
     fun setServiceRunning(running: Boolean, detail: String? = null) {
         _state.value = _state.value.copy(
@@ -401,8 +406,29 @@ class NovaVoiceCoordinator(
             return
         }
 
+        // Check custom user-defined multi-step voice routines first!
+        val matchedRoutine = if (currentPending == null && currentDisambig == null) {
+            localToolsStore?.snapshot()?.routines?.let { NovaLocalToolsProcessor.matchRoutine(cleaned, it) }
+        } else null
+
+        val routineSteps = matchedRoutine?.let { routine ->
+            MixedLanguagePlanner.plan(
+                rawUtterance = routine.stepsRaw,
+                dictionary = dict,
+                context = PlannerContext(
+                    lastAppName = settings.lastAppName,
+                    lastContactName = settings.lastContactName,
+                    lastDraftedText = currentDraft,
+                    wakePhrase = settings.wakeWord
+                ),
+                activeConfig = activeConfig,
+                englishConfig = englishConfig
+            )
+        }
+
         // Optional on-device Gemma planner with automatic rule-based fallback
-        val gemmaSteps = if (settings.gemmaEnabled &&
+        val gemmaSteps = if (routineSteps == null &&
+            settings.gemmaEnabled &&
             gemmaEngine != null &&
             currentPending == null &&
             currentDisambig == null &&
@@ -416,7 +442,7 @@ class NovaVoiceCoordinator(
             )
         } else null
 
-        val steps = gemmaSteps ?: MixedLanguagePlanner.plan(
+        val steps = routineSteps ?: gemmaSteps ?: MixedLanguagePlanner.plan(
             rawUtterance = rawUtterance,
             dictionary = dict,
             context = PlannerContext(
@@ -490,6 +516,21 @@ class NovaVoiceCoordinator(
             steps.any { ContinuousSessionHelper.shouldKeepSessionOpenAfter(it.intent) }
 
         val combinedResponse = stepResponses.joinToString(" • ").ifBlank { "Done." }
+
+        // Automatic learning from retries: if a command failed recently (< 60s) and this retry succeeded,
+        // remember the differing misheard phrase locally in UserDictionaryStore!
+        val nowMs = System.currentTimeMillis()
+        if (allSucceeded && lastFailedUtterance.isNotBlank() && (nowMs - lastFailedAtMs) in 1..60_000L) {
+            val pair = NovaLocalToolsProcessor.extractCorrectionPair(lastFailedUtterance, rawUtterance)
+            if (pair != null && userDictionaryStore != null) {
+                userDictionaryStore.recordCorrection(pair.heard, pair.corrected)
+            }
+            lastFailedUtterance = ""
+            lastFailedAtMs = 0L
+        } else if (!allSucceeded && nextDisambig == null && nextPending == null) {
+            lastFailedUtterance = rawUtterance
+            lastFailedAtMs = nowMs
+        }
 
         historyRepository.record(
             rawUtterance = rawUtterance,
@@ -565,6 +606,15 @@ class NovaVoiceCoordinator(
         )
         NovaAccessibilityService.instance?.showToastBanner(outcome.responseText)
         ttsManager.speakOfflineOrFallback(outcome.responseText, lang.localeTag, settings.speakResponses)
+    }
+
+    suspend fun teachCorrectionFromHistory(originalHeard: String, correctedCommand: String) {
+        val pair = NovaLocalToolsProcessor.extractCorrectionPair(originalHeard, correctedCommand)
+        if (pair != null) {
+            userDictionaryStore?.recordCorrection(pair.heard, pair.corrected)
+        }
+        val settings = preferences.current()
+        processUtterance(correctedCommand, settings.activeSpeechLanguage, "Edited + Learned")
     }
 
     private fun handleErrorResponse(msg: String, localeTag: String, speakEnabled: Boolean) {

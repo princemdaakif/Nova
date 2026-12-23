@@ -26,7 +26,8 @@ enum class NovaPermissionId {
     BATTERY_OPTIMIZATION,
     DEFAULT_ASSISTANT,
     WRITE_SETTINGS,
-    DND_ACCESS
+    DND_ACCESS,
+    NOTIFICATION_ACCESS
 }
 
 data class PermissionItemState(
@@ -131,8 +132,22 @@ object PermissionsHelper {
                 reason = "Required to switch between ringer, silent mode, and Do Not Disturb by voice.",
                 granted = hasDndAccess(context),
                 isRuntimePermission = false
+            ),
+            PermissionItemState(
+                id = NovaPermissionId.NOTIFICATION_ACCESS,
+                title = "Notification Access (Optional)",
+                reason = "Lets Nova read incoming non-sensitive notifications aloud when you ask. OTP, password, banking, and payment alerts are always skipped.",
+                granted = isNotificationListenerEnabled(context),
+                isRuntimePermission = false
             )
         )
+    }
+
+    private fun isNotificationListenerEnabled(context: Context): Boolean {
+        if (com.nova.aakif.voice.NovaNotificationListenerService.isConnected.value) return true
+        val expected = ComponentName(context, com.nova.aakif.voice.NovaNotificationListenerService::class.java).flattenToString()
+        val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
+        return enabled.split(":").any { it.equals(expected, ignoreCase = true) }
     }
 
     private fun hasDndAccess(context: Context): Boolean {
@@ -196,6 +211,7 @@ object PermissionsHelper {
                 Uri.parse("package:${context.packageName}")
             )
             NovaPermissionId.DND_ACCESS -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+            NovaPermissionId.NOTIFICATION_ACCESS -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             NovaPermissionId.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                     putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)

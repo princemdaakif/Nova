@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -113,6 +115,7 @@ fun HomeScreen(
     onInstallTtsVoice: () -> Unit,
     onDismissTtsMissing: () -> Unit,
     onDeleteHistoryItem: (Long) -> Unit,
+    onEditHistoryItem: (originalHeard: String, correctedCommand: String) -> Unit = { _, _ -> },
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -447,7 +450,11 @@ fun HomeScreen(
             }
         } else {
             items(history, key = { it.id }) { item ->
-                HistoryRowCard(item = item, onDelete = { onDeleteHistoryItem(item.id) })
+                HistoryRowCard(
+                    item = item,
+                    onEdit = { corrected -> onEditHistoryItem(item.rawUtterance, corrected) },
+                    onDelete = { onDeleteHistoryItem(item.id) }
+                )
             }
         }
     }
@@ -657,11 +664,62 @@ private fun MicHeroCard(
 @Composable
 private fun HistoryRowCard(
     item: CommandHistoryEntity,
+    onEdit: (String) -> Unit,
     onDelete: () -> Unit
 ) {
+    var showEditDialog by remember(item.id) { mutableStateOf(false) }
+    var draftText by remember(item.id, item.rawUtterance) { mutableStateOf(item.rawUtterance) }
+
     val timeText = remember(item.timestampMs) {
         DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.timestampMs))
     }
+
+    if (showEditDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            title = { Text("Fix & Learn Command") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Edit what you actually meant. Nova will remember the correction locally and re-run it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = draftText,
+                        onValueChange = { draftText = it },
+                        label = { Text("Corrected command") },
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_history_input_${item.id}")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = draftText.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onEdit(trimmed)
+                        }
+                        showEditDialog = false
+                    },
+                    enabled = draftText.trim().isNotEmpty(),
+                    modifier = Modifier.testTag("save_edit_history_${item.id}")
+                ) {
+                    Text("Save & Run")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier.fillMaxWidth()
@@ -671,7 +729,7 @@ private fun HistoryRowCard(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = if (item.succeeded) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
@@ -697,6 +755,19 @@ private fun HistoryRowCard(
                     text = "${item.languageCode.uppercase()} • ${item.engineUsed} • $timeText",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.outline
+                )
+            }
+            IconButton(
+                onClick = {
+                    draftText = item.rawUtterance
+                    showEditDialog = true
+                },
+                modifier = Modifier.testTag("edit_history_${item.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = "Edit and learn command",
+                    tint = MaterialTheme.colorScheme.primary
                 )
             }
             IconButton(

@@ -2,6 +2,8 @@ package com.nova.aakif.voice
 
 import android.content.Context
 import android.net.Uri
+import android.os.StatFs
+import android.provider.OpenableColumns
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,6 +49,18 @@ class OnDeviceGemmaEngine(private val context: Context) {
             val canonicalBase = gemmaDir.canonicalPath + File.separator
             if (!dest.canonicalPath.startsWith(canonicalBase)) {
                 throw SecurityException("Invalid model filename.")
+            }
+
+            val reportedSize = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getLong(0) else 0L
+                } ?: 0L
+            }.getOrDefault(0L)
+            val requiredBytes = if (reportedSize > 0L) reportedSize + (50L * 1024L * 1024L) else 250L * 1024L * 1024L
+            val availableBytes = runCatching { StatFs(gemmaDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+            if (availableBytes < requiredBytes) {
+                val needMb = requiredBytes / (1024L * 1024L)
+                error("Not enough free storage to import this model (need ~${needMb} MB).")
             }
 
             context.contentResolver.openInputStream(uri)?.use { input ->

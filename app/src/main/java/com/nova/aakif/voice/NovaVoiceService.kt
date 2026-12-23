@@ -154,13 +154,47 @@ class NovaVoiceService : Service() {
         return inCall
     }
 
-    private fun showMicIndicator(label: String, isActiveSession: Boolean, isPaused: Boolean = false) {
+    private fun showMicIndicator(
+        label: String,
+        isActiveSession: Boolean,
+        isPaused: Boolean = false,
+        partialCaption: String = "",
+        confirmPrompt: String? = null
+    ) {
+        val onTapPill: () -> Unit = {
+            app.voiceCoordinator.endSession("Session ended.")
+            hideMicIndicatorEverywhere()
+        }
+        val onConfirm: () -> Unit = {
+            serviceScope.launch { app.voiceCoordinator.confirmPending() }
+        }
+        val onCancel: () -> Unit = {
+            app.voiceCoordinator.cancelPending()
+        }
         val acc = NovaAccessibilityService.instance
         if (acc != null) {
             fallbackOverlay?.hideMicIndicator()
-            acc.showMicIndicator(label, isActiveSession, isPaused)
+            acc.showMicIndicator(
+                label = label,
+                isActiveSession = isActiveSession,
+                isPaused = isPaused,
+                partialCaption = partialCaption,
+                confirmPrompt = confirmPrompt,
+                onPillTap = onTapPill,
+                onConfirmTap = onConfirm,
+                onCancelTap = onCancel
+            )
         } else {
-            fallbackOverlay?.showMicIndicator(label, isActiveSession, isPaused)
+            fallbackOverlay?.showMicIndicator(
+                label = label,
+                isActiveSession = isActiveSession,
+                isPaused = isPaused,
+                partialCaption = partialCaption,
+                confirmPrompt = confirmPrompt,
+                onPillTap = onTapPill,
+                onConfirmTap = onConfirm,
+                onCancelTap = onCancel
+            )
         }
     }
 
@@ -233,19 +267,37 @@ class NovaVoiceService : Service() {
                     vadSensitivity = settings.vadSensitivity,
                     pauseTimeoutMs = settings.pauseTimeoutMs,
                     shouldPause = { isCallInProgress() }
-                ) { wakeAudio, inlineCommand ->
+                ) { wakeAudio, tailOnlyAudio, inlineCommand ->
                     if (isCallInProgress()) return@listenForWakeWord
 
                     val allowed = app.voiceCoordinator.verifyWakeWordSpeaker(wakeAudio)
                     if (!allowed) return@listenForWakeWord
 
                     if (inlineCommand.isNotBlank()) {
-                        // Single-sentence trigger + command ("Nova, WhatsApp kholo"): run immediately with NO beep!
-                        showMicIndicator("Working...", isActiveSession = true)
+                        // Single-sentence trigger + command ("Nova, WhatsApp kholo"): NO beep delay!
+                        // Re-transcribe trailing speech with active Whisper/Hinglish or IndicConformer for mixed-speech accuracy.
+                        showMicIndicator("Processing...", isActiveSession = true)
+                        var finalInlineText = inlineCommand
+                        var engineLabel = "Vosk Inline + Wake"
+                        val activeLang = settings.activeSpeechLanguage
+                        if (activeLang != "en" && tailOnlyAudio.size >= 3200) {
+                            app.sherpaEngine.setPreferredMixedVariant(settings.mixedAsrVariant)
+                            val res = app.sherpaEngine.transcribeSamples(tailOnlyAudio, 16000, activeLang)
+                            val better = res.getOrNull()?.trim().orEmpty()
+                            if (better.isNotBlank()) {
+                                val (_, stripped) = ContinuousSessionHelper.extractWakeAndCommand(better, settings.wakeWord)
+                                finalInlineText = stripped.ifBlank { better }
+                                engineLabel = if (activeLang == com.nova.aakif.data.model.MIXED_LANGUAGE_CODE) {
+                                    "Whisper Inline + Wake"
+                                } else {
+                                    "IndicConformer Inline + Wake"
+                                }
+                            }
+                        }
                         app.voiceCoordinator.processUtterance(
-                            rawUtterance = inlineCommand,
-                            languageCode = settings.activeSpeechLanguage,
-                            engineUsed = "Vosk Inline + Wake"
+                            rawUtterance = finalInlineText,
+                            languageCode = activeLang,
+                            engineUsed = engineLabel
                         )
                     } else {
                         // Bare wake phrase: play subtle chime and capture the command
@@ -358,7 +410,29 @@ class NovaVoiceService : Service() {
             app.voiceCoordinator.state.collectLatest { st ->
                 if (st.isServiceRunning) {
                     val nm = getSystemService(android.app.NotificationManager::class.java)
-                    nm?.notify(NOTIFICATION_ID, buildNotification(st.statusDetail, st.isSessionActive))
+                    runCatching {
+                        nm?.notify(NOTIFICATION_ID, buildNotification(st.statusDetail, st.isSessionActive))
+                    }
+
+                    // Keep the interactive floating pill synced with live captions & Confirm/Cancel buttons
+                    if (st.isSessionActive || st.pendingConfirmation != null || st.partialTranscript.isNotBlank()) {
+                        val label = when {
+                            st.isPausedForCall -> "Paused"
+                            st.isSessionActive && st.sessionSecondsRemaining > 0 -> "Listening • ${st.sessionSecondsRemaining}s"
+                            else -> "Listening"
+                        }
+                        showMicIndicator(
+                            label = label,
+                            isActiveSession = st.isSessionActive,
+                            isPaused = st.isPausedForCall,
+                            partialCaption = st.partialTranscript,
+                            confirmPrompt = st.pendingConfirmation?.summary
+                        )
+                    } else {
+                        hideMicIndicatorEverywhere()
+                    }
+                } else {
+                    hideMicIndicatorEverywhere()
                 }
             }
         }

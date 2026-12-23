@@ -41,6 +41,10 @@ sealed interface NovaIntent {
     data class ReadLatestMessage(val contactQuery: String? = null) : NovaIntent
     data class DraftReply(val messageText: String, val contactQuery: String? = null) : NovaIntent
     data class ShareLatestPhoto(val contactQuery: String) : NovaIntent
+    data class ReadNotifications(val appQuery: String? = null) : NovaIntent
+    data class SaveNote(val text: String) : NovaIntent
+    data object ReadNotes : NovaIntent
+    data class CreateReminder(val text: String, val timeHint: String) : NovaIntent
     data class MediaControl(val action: MediaAction) : NovaIntent
     data object ConfirmYes : NovaIntent
     data object ConfirmNo : NovaIntent
@@ -316,8 +320,10 @@ object CommandParser {
         }
 
         // Volume percent
-        if ((lower.contains("volume") || lower.contains("वॉल्यूम")) && extractNumber(lower) != null) {
-            return NovaIntent.SetVolumePercent(extractNumber(lower)!!.coerceIn(0, 100))
+        if (lower.contains("volume") || lower.contains("वॉल्यूम")) {
+            extractNumber(lower)?.let { pct ->
+                return NovaIntent.SetVolumePercent(pct.coerceIn(0, 100))
+            }
         }
 
         // Ringer / Silent / Vibrate / DND

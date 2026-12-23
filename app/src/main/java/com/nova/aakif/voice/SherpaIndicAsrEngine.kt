@@ -13,6 +13,7 @@ import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import com.nova.aakif.data.model.MIXED_LANGUAGE_CODE
 import com.nova.aakif.data.model.MixedAsrModelVariant
 import com.nova.aakif.data.repository.LanguagePackRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -171,12 +172,32 @@ class SherpaIndicAsrEngine(
                 outcome.fold(
                     onSuccess = { text -> ModelComparisonResult(key, label, text, elapsed, true) },
                     onFailure = { err ->
+                        if (err is OutOfMemoryError) release()
                         ModelComparisonResult(key, label, "", elapsed, false, err.message ?: "Decode failed")
                     }
                 )
             )
         }
         results
+    }
+
+    /**
+     * Transcribes an already-captured PCM buffer using the requested Whisper/Hinglish
+     * or IndicConformer model (used for accurate re-transcription of inline wake+command audio).
+     */
+    suspend fun transcribeSamples(
+        samples: FloatArray,
+        sampleRate: Int = 16000,
+        languageCode: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (samples.size < sampleRate / 6) {
+            return@withContext Result.failure(IllegalArgumentException("Audio clip too short."))
+        }
+        val rec = getOrCreateRecognizer(languageCode)
+            ?: return@withContext Result.failure(
+                IllegalStateException("Offline model for '$languageCode' is not installed.")
+            )
+        runCatching { decodeFloatArray(rec, samples, sampleRate) }
     }
 
     @SuppressLint("MissingPermission")
@@ -203,18 +224,24 @@ class SherpaIndicAsrEngine(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
 
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            return@withContext Result.failure(t)
+        }
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
+            runCatching { recorder.release() }
             return@withContext Result.failure(IllegalStateException("Microphone unavailable"))
         }
 
+        val maxBufferedSamples = sampleRate * 15
         val collected = ArrayList<Float>(sampleRate * 6)
         val preRoll = ArrayDeque<Float>(sampleRate / 2)
         val readBuf = ShortArray(1536) // ~96ms (multiple of 512 for Silero VAD)
@@ -264,22 +291,33 @@ class SherpaIndicAsrEngine(
                         break
                     }
                 } else {
-                    collected.addAll(chunk.toList())
+                    if (collected.size < maxBufferedSamples) {
+                        val remaining = (maxBufferedSamples - collected.size).coerceAtMost(chunk.size)
+                        for (i in 0 until remaining) {
+                            collected.add(chunk[i])
+                        }
+                    }
                     if (isSpeech) {
                         lastSpeechMs = now
                     }
                     // Stream live preview text every ~950ms while user is speaking
                     if (now - lastPartialDecodeMs >= 950L && collected.size >= sampleRate / 2) {
                         lastPartialDecodeMs = now
-                        val preview = decodeFloatArray(rec, collected.toFloatArray(), sampleRate)
+                        val preview = runCatching {
+                            decodeFloatArray(rec, collected.toFloatArray(), sampleRate)
+                        }.getOrDefault("")
                         if (preview.isNotBlank()) onPartial(preview)
                     }
                     // Honor user pause-time slider (default 1.5s) so pauses/"umm" don't cut speech off
-                    if (now - lastSpeechMs > pauseTimeoutMs) {
+                    if (now - lastSpeechMs > pauseTimeoutMs || collected.size >= maxBufferedSamples) {
                         break
                     }
                 }
             }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t is OutOfMemoryError) release()
+            return@withContext Result.failure(t)
         } finally {
             runCatching { recorder.stop() }
             runCatching { recorder.release() }

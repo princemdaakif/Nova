@@ -113,6 +113,16 @@
             android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
+        <service
+            android:name=".voice.NovaRecognitionService"
+            android:exported="true"
+            android:label="@string/voice_interaction_label"
+            android:permission="android.permission.BIND_RECOGNITION_SERVICE">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".voice.NovaBootReceiver"
             android:directBootAware="true"
@@ -126,6 +136,20 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name=".voice.NovaNotificationListenerService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".voice.NovaReminderReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".update.UpdateInstallReceiver"

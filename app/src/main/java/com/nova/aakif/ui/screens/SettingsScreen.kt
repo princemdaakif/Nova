@@ -65,6 +65,7 @@ import com.nova.aakif.ui.theme.NovaWarning
 import com.nova.aakif.update.UpdateUiState
 import com.nova.aakif.voice.VoiceProfileSummary
 import com.nova.aakif.voice.WakeWordVocabResult
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MenuBook
@@ -95,6 +96,7 @@ fun SettingsScreen(
     onUnloadUnusedModels: () -> Unit,
     onOpenVoiceLock: () -> Unit,
     onOpenMyWords: () -> Unit,
+    onOpenTools: () -> Unit,
     updateState: UpdateUiState,
     configuredRepo: String,
     onToggleAutoUpdate: (Boolean) -> Unit,
@@ -264,6 +266,35 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("open_my_words_button")
                     ) {
                         Text("Manage My Words")
+                    }
+                }
+            }
+        }
+
+        // Routines, Notes & App Aliases Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Routines, Notes & App Aliases", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = "Create custom multi-step voice routines, per-app shortcuts (like \"insta\" for Instagram), and manage offline notes and reminders.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenTools,
+                        modifier = Modifier.testTag("open_tools_button")
+                    ) {
+                        Text("Open Tools & Routines")
                     }
                 }
             }

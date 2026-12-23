@@ -297,13 +297,23 @@ class SpeakerVerificationEngine(
     ): VoiceMatchResult {
         val profile = cachedProfile ?: loadEncryptedProfile()
             ?: return VoiceMatchResult(VoiceMatchDecision.NOT_ENROLLED, message = "Voice profile not enrolled.")
-        if (profile.modelId != variant.id && packRepository.getValidSpeakerModelFile(variant) == null) {
-            return VoiceMatchResult(VoiceMatchDecision.MODEL_MISSING, message = "Speaker model not installed.")
+        val enrolledVariant = SpeakerModelVariant.entries.firstOrNull { it.id == profile.modelId }
+        val verifyVariant = when {
+            enrolledVariant != null && packRepository.getValidSpeakerModelFile(enrolledVariant) != null -> enrolledVariant
+            enrolledVariant != null && enrolledVariant != variant -> {
+                return VoiceMatchResult(
+                    decision = VoiceMatchDecision.UNSURE,
+                    threshold = threshold,
+                    message = "Voice profile was enrolled with ${enrolledVariant.displayName}. Re-enroll or re-download that model."
+                )
+            }
+            else -> variant
         }
-        val ext = getOrCreateExtractor(variant)
-            ?: return VoiceMatchResult(VoiceMatchDecision.MODEL_MISSING, message = "Speaker model not downloaded.")
+        if (getOrCreateExtractor(verifyVariant) == null) {
+            return VoiceMatchResult(VoiceMatchDecision.MODEL_MISSING, message = "Speaker model not downloaded.")
+        }
 
-        val emb = extractEmbedding(samples, sampleRate, variant).getOrElse {
+        val emb = extractEmbedding(samples, sampleRate, verifyVariant).getOrElse {
             return VoiceMatchResult(
                 decision = VoiceMatchDecision.UNSURE,
                 threshold = threshold,
@@ -337,13 +347,17 @@ class SpeakerVerificationEngine(
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
+        val recorder = runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+        }.getOrElse {
+            return@withContext Result.failure(IllegalStateException("Microphone permission or device unavailable."))
+        }
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
             return@withContext Result.failure(IllegalStateException("Microphone unavailable"))
@@ -351,7 +365,7 @@ class SpeakerVerificationEngine(
         val out = ArrayList<Float>(sampleRate * 4)
         val buf = ShortArray(1600)
         val start = System.currentTimeMillis()
-        try {
+        return@withContext try {
             recorder.startRecording()
             while (currentCoroutineContext().isActive && (System.currentTimeMillis() - start < maxDurationMs)) {
                 val read = recorder.read(buf, 0, buf.size)
@@ -365,13 +379,14 @@ class SpeakerVerificationEngine(
                 val rms = sqrt(sumSq / read.coerceAtLeast(1)).toFloat()
                 onLevel((rms / 3500f).coerceIn(0f, 1f))
             }
+            Result.success(FloatArray(out.size) { i -> out[i] })
+        } catch (e: Throwable) {
+            Result.failure(IllegalStateException(e.message ?: "Recording failed."))
         } finally {
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
             onLevel(0f)
         }
-        val arr = FloatArray(out.size) { i -> out[i] }
-        Result.success(arr)
     }
 
     @Synchronized

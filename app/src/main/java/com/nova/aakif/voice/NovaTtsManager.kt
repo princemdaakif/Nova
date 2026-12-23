@@ -52,7 +52,7 @@ class NovaTtsManager(private val context: Context) {
         if (!speakEnabled || engine == null || !_status.value.initialized) {
             _status.value = _status.value.copy(
                 lastSpokenText = text,
-                missingVoiceForLanguage = if (speakEnabled) localeTag else null
+                missingVoiceForLanguage = if (speakEnabled && engine == null) localeTag else null
             )
             return false
         }

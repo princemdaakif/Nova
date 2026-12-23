@@ -35,6 +35,7 @@ class NovaApplication : Application() {
 
     val preferences by lazy { NovaPreferences(this) }
     val userDictionaryStore by lazy { UserDictionaryStore(this) }
+    val localToolsStore by lazy { com.nova.aakif.data.local.NovaLocalToolsStore(this) }
     val database by lazy { NovaDatabase.getInstance(this) }
     val historyRepository by lazy { HistoryRepository(database.commandHistoryDao()) }
     val commandConfigRepository by lazy { CommandConfigRepository(this) }
@@ -49,7 +50,7 @@ class NovaApplication : Application() {
     val ttsManager by lazy { NovaTtsManager(this) }
     val systemSettingsController by lazy { SystemSettingsController(this) }
     val actionExecutor by lazy {
-        DeviceActionExecutor(this, preferences, systemSettingsController, userDictionaryStore)
+        DeviceActionExecutor(this, preferences, systemSettingsController, userDictionaryStore, localToolsStore)
     }
     val voiceCoordinator by lazy {
         NovaVoiceCoordinator(
@@ -65,7 +66,8 @@ class NovaApplication : Application() {
             ttsManager = ttsManager,
             actionExecutor = actionExecutor,
             userDictionaryStore = userDictionaryStore,
-            gemmaEngine = gemmaEngine
+            gemmaEngine = gemmaEngine,
+            localToolsStore = localToolsStore
         )
     }
 
@@ -117,9 +119,18 @@ class NovaApplication : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            gemmaEngine.release()
             unloadUnusedModels()
         }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        gemmaEngine.release()
+        unloadUnusedModels()
     }
 
     override fun onTerminate() {

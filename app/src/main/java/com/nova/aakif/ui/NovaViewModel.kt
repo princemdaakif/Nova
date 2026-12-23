@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.nova.aakif.NovaApplication
 import com.nova.aakif.accessibility.NovaAccessibilityService
 import com.nova.aakif.data.local.CommandHistoryEntity
+import com.nova.aakif.data.local.NovaLocalToolsData
 import com.nova.aakif.data.local.NovaSettings
 import com.nova.aakif.data.local.ThemeMode
 import com.nova.aakif.data.local.UserDictionaryData
@@ -60,6 +61,8 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
     val voiceProfileSummary: StateFlow<VoiceProfileSummary> = app.speakerEngine.profileSummary
 
     val dictionary: StateFlow<UserDictionaryData> = app.userDictionaryStore.data
+
+    val toolsData: StateFlow<NovaLocalToolsData> = app.localToolsStore.data
 
     val updateState: StateFlow<UpdateUiState> = app.updateManager.state
 
@@ -617,6 +620,43 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeCorrection(heard: String) {
         viewModelScope.launch { app.userDictionaryStore.removeCorrection(heard) }
+    }
+
+    fun teachCorrectionFromHistory(originalHeard: String, correctedCommand: String) {
+        val trimmed = correctedCommand.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            app.voiceCoordinator.teachCorrectionFromHistory(originalHeard, trimmed)
+            _uiMessage.value = "Correction saved and command re-run."
+        }
+    }
+
+    fun addRoutine(trigger: String, steps: String) {
+        viewModelScope.launch { app.localToolsStore.addOrUpdateRoutine(trigger, steps) }
+    }
+
+    fun removeRoutine(id: String) {
+        viewModelScope.launch { app.localToolsStore.removeRoutine(id) }
+    }
+
+    fun addAppAlias(alias: String, appName: String) {
+        viewModelScope.launch { app.localToolsStore.addOrUpdateAppAlias(alias, appName) }
+    }
+
+    fun removeAppAlias(alias: String) {
+        viewModelScope.launch { app.localToolsStore.removeAppAlias(alias) }
+    }
+
+    fun addNote(text: String) {
+        viewModelScope.launch { app.localToolsStore.addNote(text) }
+    }
+
+    fun removeNote(id: String) {
+        viewModelScope.launch { app.localToolsStore.removeNote(id) }
+    }
+
+    fun removeReminder(id: String) {
+        viewModelScope.launch { app.localToolsStore.removeReminder(id) }
     }
 
     fun setAutoUpdateEnabled(enabled: Boolean) {

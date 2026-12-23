@@ -1,5 +1,7 @@
 package com.nova.aakif.ui.screens
 
+import android.app.role.RoleManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +68,11 @@ fun PermissionsScreen(
     ) { _ ->
         onRefreshPermissions()
     }
+    val roleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        onRefreshPermissions()
+    }
 
     val grantedCount = permissions.count { it.granted }
     val progress = if (permissions.isEmpty()) 0f else grantedCount.toFloat() / permissions.size.toFloat()
@@ -108,6 +115,18 @@ fun PermissionsScreen(
                 onRequest = {
                     if (item.isRuntimePermission && item.runtimePermissionName != null) {
                         runtimeLauncher.launch(item.runtimePermissionName)
+                    } else if (item.id == NovaPermissionId.DEFAULT_ASSISTANT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val rm = context.getSystemService(RoleManager::class.java)
+                        val launched = if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
+                            runCatching {
+                                roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT))
+                            }.isSuccess
+                        } else {
+                            false
+                        }
+                        if (!launched) {
+                            PermissionsHelper.launchSpecialPermission(context, item.id)
+                        }
                     } else {
                         PermissionsHelper.launchSpecialPermission(context, item.id)
                     }
@@ -210,4 +229,5 @@ private fun permissionIcon(id: NovaPermissionId): ImageVector = when (id) {
     NovaPermissionId.DEFAULT_ASSISTANT -> Icons.Filled.RecordVoiceOver
     NovaPermissionId.WRITE_SETTINGS -> Icons.Filled.Tune
     NovaPermissionId.DND_ACCESS -> Icons.Filled.DoNotDisturbOn
+    NovaPermissionId.NOTIFICATION_ACCESS -> Icons.Filled.Notifications
 }

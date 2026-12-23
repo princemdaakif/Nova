@@ -233,6 +233,54 @@ object MixedLanguagePlanner {
             }
         }
 
+        // 1e. Handle on-demand notification reader: "read notifications", "kya notification aaya", "WhatsApp notifications"
+        if (lower.contains("notification") || lower.contains("notifications") ||
+            lower.contains("नोटिफिकेशन") || lower.contains("نوٹیفیکیشن")
+        ) {
+            val appMatch = Regex(
+                "^([\\p{L}0-9]+)\\s+(?:ka|ki|ke|from|of)?\\s*notifications?",
+                RegexOption.IGNORE_CASE
+            ).find(raw)
+            val appHint = appMatch?.groupValues?.get(1)?.trim()
+                ?.takeUnless { it.lowercase() in setOf("read", "show", "kya", "my", "mere", "latest", "check", "any", "new", "all") }
+            return listOf(PlannedStep("Read notifications", NovaIntent.ReadNotifications(appHint)))
+        }
+
+        // 1f. Handle offline notes: "note likho buy milk", "save note buy milk", "read my notes"
+        if (Regex("(?i)\\b(read|show|list)\\s+(?:my\\s+)?notes?\\b").containsMatchIn(lower) ||
+            lower == "notes" || lower == "my notes" || lower.contains("notes padho") || lower.contains("notes dikhao")
+        ) {
+            return listOf(PlannedStep("Read saved notes", NovaIntent.ReadNotes))
+        }
+        val noteSaveMatch = Regex(
+            "^(?:save\\s+note|take\\s+a?\\s*note|add\\s+note|note\\s+likho|note\\s+karo|note\\s+save\\s+karo|note)\\s*[:\\-]?\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(raw)
+        if (noteSaveMatch != null) {
+            val noteText = noteSaveMatch.groupValues[1].trim()
+            if (noteText.isNotBlank()) {
+                return listOf(PlannedStep("Save note \"$noteText\"", NovaIntent.SaveNote(noteText)))
+            }
+        }
+
+        // 1g. Handle voice reminders: "remind me in 10 minutes drink water", "10 min baad yaad dilao medicine"
+        if (lower.contains("remind me") || lower.contains("yaad dilao") || lower.contains("reminder") ||
+            lower.contains("याद दिलाओ") || lower.contains("یاد دلاؤ")
+        ) {
+            val timeRegex = Regex("(?i)(?:in\\s+)?(\\d+\\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hr|hrs|hour(?:s)?|ghante|minute|min))(?:\\s+baad)?")
+            val timeMatch = timeRegex.find(raw)
+            val timeHint = timeMatch?.value?.trim().orEmpty()
+            val cleanedText = raw
+                .replace(Regex("(?i)\\b(remind me to|remind me|set a reminder to|set reminder|yaad dilao|reminder|to)\\b"), "")
+                .replace(timeRegex, "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifBlank { "Reminder" }
+            if (timeHint.isNotBlank()) {
+                return listOf(PlannedStep("Set reminder \"$cleanedText\" ($timeHint)", NovaIntent.CreateReminder(cleanedText, timeHint)))
+            }
+        }
+
         // 2. Handle "<contact> ka/ki/ke kya message aaya / latest message / open chat"
         if (readMessageSignals.any { lower.contains(it) } ||
             (lower.contains("message") && (lower.contains("aaya") || lower.contains("padh") || lower.contains("read") || lower.contains("latest")))

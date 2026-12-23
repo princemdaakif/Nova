@@ -49,6 +49,7 @@ import com.nova.aakif.ui.screens.LanguagesScreen
 import com.nova.aakif.ui.screens.MyWordsScreen
 import com.nova.aakif.ui.screens.PermissionsScreen
 import com.nova.aakif.ui.screens.SettingsScreen
+import com.nova.aakif.ui.screens.ToolsAndRoutinesScreen
 import com.nova.aakif.ui.screens.VoiceLockScreen
 import com.nova.aakif.ui.theme.NovaTheme
 
@@ -60,6 +61,7 @@ object NovaRoutes {
     const val JSON_EDITOR = "json_editor"
     const val VOICE_LOCK = "voice_lock"
     const val MY_WORDS = "my_words"
+    const val TOOLS = "tools"
 }
 
 private data class NavTab(
@@ -80,6 +82,7 @@ fun NovaApp(viewModel: NovaViewModel) {
     val vadStatus by viewModel.vadStatus.collectAsStateWithLifecycle()
     val voiceProfileSummary by viewModel.voiceProfileSummary.collectAsStateWithLifecycle()
     val dictionary by viewModel.dictionary.collectAsStateWithLifecycle()
+    val toolsData by viewModel.toolsData.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val comparisonResults by viewModel.comparisonResults.collectAsStateWithLifecycle()
     val isComparingModels by viewModel.isComparingModels.collectAsStateWithLifecycle()
@@ -134,7 +137,8 @@ fun NovaApp(viewModel: NovaViewModel) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isSecondaryScreen = currentRoute == NovaRoutes.JSON_EDITOR ||
                     currentRoute == NovaRoutes.VOICE_LOCK ||
-                    currentRoute == NovaRoutes.MY_WORDS
+                    currentRoute == NovaRoutes.MY_WORDS ||
+                    currentRoute == NovaRoutes.TOOLS
                 val useRail = maxWidth >= 600.dp && !isSecondaryScreen
                 val showBottomBar = !useRail && !isSecondaryScreen
 
@@ -212,6 +216,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         onInstallTtsVoice = { viewModel.openTtsInstaller() },
                                         onDismissTtsMissing = { viewModel.dismissMissingTts() },
                                         onDeleteHistoryItem = { viewModel.deleteHistoryItem(it) },
+                                        onEditHistoryItem = { orig, corr -> viewModel.teachCorrectionFromHistory(orig, corr) },
                                         onClearHistory = { viewModel.clearHistory() }
                                     )
                                 }
@@ -284,6 +289,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         onUnloadUnusedModels = { viewModel.unloadUnusedModelsNow() },
                                         onOpenVoiceLock = { navController.navigate(NovaRoutes.VOICE_LOCK) },
                                         onOpenMyWords = { navController.navigate(NovaRoutes.MY_WORDS) },
+                                        onOpenTools = { navController.navigate(NovaRoutes.TOOLS) },
                                         updateState = updateState,
                                         configuredRepo = BuildConfig.GITHUB_REPOSITORY.trim(),
                                         onToggleAutoUpdate = { viewModel.setAutoUpdateEnabled(it) },
@@ -293,6 +299,20 @@ fun NovaApp(viewModel: NovaViewModel) {
                                             navController.navigate(NovaRoutes.JSON_EDITOR)
                                         },
                                         onOpenSetupChecklist = { navigateToTab(NovaRoutes.SETUP) }
+                                    )
+                                }
+
+                                composable(NovaRoutes.TOOLS) {
+                                    ToolsAndRoutinesScreen(
+                                        toolsData = toolsData,
+                                        onAddRoutine = { trigger, steps -> viewModel.addRoutine(trigger, steps) },
+                                        onRemoveRoutine = { viewModel.removeRoutine(it) },
+                                        onAddAppAlias = { alias, appName -> viewModel.addAppAlias(alias, appName) },
+                                        onRemoveAppAlias = { viewModel.removeAppAlias(it) },
+                                        onAddNote = { viewModel.addNote(it) },
+                                        onRemoveNote = { viewModel.removeNote(it) },
+                                        onRemoveReminder = { viewModel.removeReminder(it) },
+                                        onBack = { navController.popBackStack() }
                                     )
                                 }
 

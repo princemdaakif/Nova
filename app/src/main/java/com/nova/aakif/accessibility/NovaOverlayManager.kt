@@ -7,20 +7,26 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 
 class NovaOverlayManager(private val context: Context, private val isAccessibilityOverlay: Boolean) {
 
-    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val windowManager: WindowManager? = context.getSystemService(WindowManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var numbersRootView: FrameLayout? = null
     private var bannerView: TextView? = null
-    private var micIndicatorView: TextView? = null
+    private var micContainerView: LinearLayout? = null
+    private var micPillView: TextView? = null
+    private var captionView: TextView? = null
+    private var confirmRowView: LinearLayout? = null
+    private var confirmLabelView: TextView? = null
     private val hideBannerRunnable = Runnable { clearBannerInternal() }
 
     private fun overlayWindowType(): Int {
@@ -80,7 +86,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
             )
 
             runCatching {
-                windowManager.addView(container, params)
+                windowManager?.addView(container, params)
                 numbersRootView = container
             }
         }
@@ -125,7 +131,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                 y = (48 * density).toInt()
             }
             runCatching {
-                windowManager.addView(tv, params)
+                windowManager?.addView(tv, params)
                 bannerView = tv
                 mainHandler.postDelayed(hideBannerRunnable, durationMs)
             }
@@ -133,72 +139,213 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
     }
 
     /**
-     * Shows or updates a small floating mic pill over other apps during active listening sessions.
-     * Non-focusable and non-touchable so it never blocks taps inside WhatsApp, YouTube, etc.
+     * Interactive floating overlay shown over other apps during continuous listening sessions:
+     * - Mic pill: tap to pause or end the active session.
+     * - Live caption pill: shows partial transcript text in real time.
+     * - Confirm / Cancel row: quick action buttons for risky pending confirmations.
+     *
+     * Uses FLAG_NOT_FOCUSABLE so keyboard focus stays in the active app (WhatsApp, Chrome, etc.),
+     * and only occupies the small wrapped bounds of the pill so all other taps pass through.
      */
-    fun showMicIndicator(label: String = "Listening", isActiveSession: Boolean = true, isPaused: Boolean = false) {
+    fun showMicIndicator(
+        label: String = "Listening",
+        isActiveSession: Boolean = true,
+        isPaused: Boolean = false,
+        partialCaption: String = "",
+        confirmPrompt: String? = null,
+        onPillTap: (() -> Unit)? = null,
+        onConfirmTap: (() -> Unit)? = null,
+        onCancelTap: (() -> Unit)? = null
+    ) {
         mainHandler.post {
             if (!canRenderOverlay()) return@post
             val density = context.resources.displayMetrics.density
             val bgColor = when {
-                isPaused -> Color.argb(230, 120, 82, 0)
-                isActiveSession -> Color.argb(235, 0, 118, 108)
-                else -> Color.argb(215, 22, 34, 52)
+                isPaused -> Color.argb(235, 120, 82, 0)
+                isActiveSession -> Color.argb(240, 0, 118, 108)
+                else -> Color.argb(220, 22, 34, 52)
             }
             val strokeColor = when {
                 isPaused -> Color.argb(220, 255, 196, 61)
-                isActiveSession -> Color.argb(230, 0, 230, 195)
+                isActiveSession -> Color.argb(235, 0, 230, 195)
                 else -> Color.argb(180, 120, 170, 220)
             }
             val displayText = when {
-                isPaused -> "● Paused"
-                isActiveSession -> "● $label"
+                isPaused -> "● Paused • Tap"
+                isActiveSession -> "● $label ×"
                 else -> "○ Nova"
             }
 
-            val existing = micIndicatorView
-            if (existing != null) {
-                existing.text = displayText
-                existing.background = GradientDrawable().apply {
-                    cornerRadius = 999 * density
-                    setColor(bgColor)
-                    setStroke((1.2f * density).toInt(), strokeColor)
+            if (micContainerView == null) {
+                val container = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.END
                 }
-                return@post
+
+                val pill = TextView(context).apply {
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setPadding(
+                        (14 * density).toInt(),
+                        (10 * density).toInt(),
+                        (14 * density).toInt(),
+                        (10 * density).toInt()
+                    )
+                    minHeight = (38 * density).toInt()
+                    gravity = Gravity.CENTER
+                    elevation = 10f * density
+                    isClickable = true
+                    contentDescription = "Nova listening indicator. Tap to stop session."
+                }
+                val caption = TextView(context).apply {
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.START
+                    maxWidth = (240 * density).toInt()
+                    setPadding(
+                        (12 * density).toInt(),
+                        (6 * density).toInt(),
+                        (12 * density).toInt(),
+                        (6 * density).toInt()
+                    )
+                    background = GradientDrawable().apply {
+                        cornerRadius = 14 * density
+                        setColor(Color.argb(230, 16, 28, 46))
+                        setStroke((1f * density).toInt(), Color.argb(180, 0, 229, 255))
+                    }
+                    elevation = 9f * density
+                    visibility = View.GONE
+                }
+                val confirmRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(
+                        (10 * density).toInt(),
+                        (8 * density).toInt(),
+                        (10 * density).toInt(),
+                        (8 * density).toInt()
+                    )
+                    background = GradientDrawable().apply {
+                        cornerRadius = 14 * density
+                        setColor(Color.argb(242, 42, 26, 12))
+                        setStroke((1.2f * density).toInt(), Color.argb(235, 255, 193, 7))
+                    }
+                    elevation = 12f * density
+                    visibility = View.GONE
+                }
+                val confirmLabel = TextView(context).apply {
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    maxWidth = (230 * density).toInt()
+                    setPadding(0, 0, 0, (6 * density).toInt())
+                }
+                val buttonsRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                }
+                val cancelBtn = TextView(context).apply {
+                    text = "Cancel"
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setPadding((16 * density).toInt(), (10 * density).toInt(), (16 * density).toInt(), (10 * density).toInt())
+                    minHeight = (40 * density).toInt()
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        cornerRadius = 999 * density
+                        setColor(Color.argb(235, 110, 42, 42))
+                    }
+                    isClickable = true
+                    tag = "overlay_cancel_btn"
+                }
+                val confirmBtn = TextView(context).apply {
+                    text = "Confirm"
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setPadding((16 * density).toInt(), (10 * density).toInt(), (16 * density).toInt(), (10 * density).toInt())
+                    minHeight = (40 * density).toInt()
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        cornerRadius = 999 * density
+                        setColor(Color.argb(240, 0, 148, 108))
+                    }
+                    isClickable = true
+                    tag = "overlay_confirm_btn"
+                }
+                buttonsRow.addView(cancelBtn, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (8 * density).toInt() })
+                buttonsRow.addView(confirmBtn, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ))
+                confirmRow.addView(confirmLabel)
+                confirmRow.addView(buttonsRow)
+
+                container.addView(pill, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ))
+                container.addView(caption, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (6 * density).toInt() })
+                container.addView(confirmRow, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (6 * density).toInt() })
+
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    overlayWindowType(),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.END
+                    x = (12 * density).toInt()
+                    y = (38 * density).toInt()
+                }
+                runCatching {
+                    windowManager?.addView(container, params)
+                    micContainerView = container
+                    micPillView = pill
+                    captionView = caption
+                    confirmRowView = confirmRow
+                    confirmLabelView = confirmLabel
+                }
             }
 
-            val pill = TextView(context).apply {
+            micPillView?.apply {
                 text = displayText
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setPadding(
-                    (11 * density).toInt(),
-                    (5 * density).toInt(),
-                    (11 * density).toInt(),
-                    (5 * density).toInt()
-                )
                 background = GradientDrawable().apply {
                     cornerRadius = 999 * density
                     setColor(bgColor)
                     setStroke((1.2f * density).toInt(), strokeColor)
                 }
-                elevation = 8f * density
+                setOnClickListener { onPillTap?.invoke() }
             }
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                overlayWindowType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                x = (14 * density).toInt()
-                y = (40 * density).toInt()
+
+            captionView?.apply {
+                if (partialCaption.isNotBlank()) {
+                    text = "\"$partialCaption\""
+                    visibility = View.VISIBLE
+                } else {
+                    visibility = View.GONE
+                }
             }
-            runCatching {
-                windowManager.addView(pill, params)
-                micIndicatorView = pill
+
+            confirmRowView?.apply {
+                if (!confirmPrompt.isNullOrBlank()) {
+                    confirmLabelView?.text = confirmPrompt
+                    findViewWithTag<TextView>("overlay_confirm_btn")?.setOnClickListener { onConfirmTap?.invoke() }
+                    findViewWithTag<TextView>("overlay_cancel_btn")?.setOnClickListener { onCancelTap?.invoke() }
+                    visibility = View.VISIBLE
+                } else {
+                    visibility = View.GONE
+                }
             }
         }
     }
@@ -211,7 +358,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
         val view: View? = numbersRootView
         numbersRootView = null
         if (view != null) {
-            runCatching { windowManager.removeView(view) }
+            runCatching { windowManager?.removeView(view) }
         }
     }
 
@@ -220,15 +367,19 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
         val view: View? = bannerView
         bannerView = null
         if (view != null) {
-            runCatching { windowManager.removeView(view) }
+            runCatching { windowManager?.removeView(view) }
         }
     }
 
     private fun clearMicIndicatorInternal() {
-        val view: View? = micIndicatorView
-        micIndicatorView = null
+        val view: View? = micContainerView
+        micContainerView = null
+        micPillView = null
+        captionView = null
+        confirmRowView = null
+        confirmLabelView = null
         if (view != null) {
-            runCatching { windowManager.removeView(view) }
+            runCatching { windowManager?.removeView(view) }
         }
     }
 

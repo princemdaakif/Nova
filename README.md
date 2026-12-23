@@ -52,11 +52,17 @@ Nova is a privacy-first, offline native Android assistant built with Kotlin and 
 - **Learning My Words**:
   - Map family nicknames (e.g., `Abba`, `Ammi`) to saved contacts.
   - Add or edit custom Dakhni/mixed phrases and review remembered corrections in **Settings -> My Words & Dakhni** (stored strictly on-device).
+  - Automatically learns misheard -> corrected phrases from quick voice retries after failures and from editing command history cards on Home (**Fix & Learn Command**).
 - **Continuous Listening**:
-  - Accepts trigger word and command in one sentence (e.g., `"Nova, WhatsApp kholo"`) without waiting for a beep.
-  - After opening an app or chat, stays in an active session inside other apps with a compact floating mic indicator pill so you can follow up naturally (`"Abba ka chat kholo"`, `"neeche scroll karo"`, `"likho main aa raha hoon"`, `"bhej do"`).
+  - Accepts trigger word and command in one sentence (e.g., `"Nova, WhatsApp kholo"`) without waiting for a beep, and re-transcribes trailing command audio with the active Whisper/Hinglish or IndicConformer model (with safe Vosk fallback).
+  - After opening an app or chat, stays in an active session inside other apps with an interactive floating mic indicator pill: live partial caption pill, tap to pause/end the session, and quick **Confirm** / **Cancel** buttons for risky actions.
   - Ends immediately on `"bas"`, `"stop"`, or `"band karo"`, after the adjustable silence timeout (default **30s** in **Settings -> Continuous Listening**), or when the screen locks.
   - During the session, Voice Lock acts only on your verified voice and silently ignores videos, songs, and other people; pauses automatically during phone calls and still requires confirmation before sending, calling, or deleting.
+- **Everyday Offline Tools & Notifications**:
+  - **On-Demand Notification Reader**: Zero-cloud `NotificationListenerService` keeps up to 15 recent non-sensitive notifications in memory (never persisted, never executed as commands) and automatically skips OTP, password, banking, and payment alerts.
+  - **Custom Multi-Step Voice Routines**: Map a trigger phrase to comma-separated steps in **Settings -> Routines, Notes & App Aliases**.
+  - **Offline Notes & Reminders**: Say `"note likho buy milk"`, `"read my notes"`, or `"remind me in 10 minutes drink water"` — stored locally with `AlarmManager` notifications.
+  - **Per-App Voice Aliases**: Map short spoken names (e.g., `"insta"` -> `"Instagram"`) to installed apps.
 - **Reliable After Reboot & Updates**:
   - Restarts listening immediately after the first unlock when Android allows (or via `VoiceInteractionService` when Nova is the default assistant).
   - If Android blocks background microphone launch, displays a high-priority `"Tap to start Nova"` notification. Never types or stores your lock PIN or password.
@@ -127,6 +133,7 @@ During onboarding (**Setup** tab), Nova shows a reason and live status tick for 
 10. **Modify System Settings (`WRITE_SETTINGS`)**: Adjusts brightness, screen timeout, and auto-rotate by voice.
 11. **Do Not Disturb Access (`ACCESS_NOTIFICATION_POLICY`)**: Enables ringer/silent/DND control by voice.
 12. **Biometrics / Screen Lock (`USE_BIOMETRIC`)**: Protects Voice Lock settings from unauthorized changes.
+13. **Notification Access (`BIND_NOTIFICATION_LISTENER_SERVICE`)**: Optional — reads recent non-sensitive notifications aloud on demand while automatically skipping OTP, password, banking, and payment alerts.
 
 ---
 

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.StatFs
 import com.nova.aakif.BuildConfig
 import com.nova.aakif.data.local.NovaPreferences
 import kotlinx.coroutines.Dispatchers
@@ -171,6 +172,14 @@ class UpdateManager(
             return@withContext _state.value
         }
 
+        val minRequiredBytes = maxOf(release.apkSizeBytes, 30L * 1024L * 1024L) + (20L * 1024L * 1024L)
+        val availableBytes = runCatching { StatFs(updatesDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+        if (availableBytes < minRequiredBytes) {
+            val needMb = minRequiredBytes / (1024L * 1024L)
+            _state.value = UpdateUiState.Error("Not enough free storage to download update (need ~${needMb} MB).")
+            return@withContext _state.value
+        }
+
         val dlRes = runCatching {
             _state.value = UpdateUiState.Downloading(release.versionName, 0.02f)
             val req = Request.Builder()
@@ -290,6 +299,9 @@ class UpdateManager(
     }
 
     private fun installWithPackageInstaller(apkFile: File, versionName: String): Result<Unit> = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            error("Allow \"Install unknown apps\" for Nova in Settings, then retry installing v$versionName.")
+        }
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
@@ -299,6 +311,7 @@ class UpdateManager(
         }
         val sessionId = installer.createSession(params)
         val session = installer.openSession(sessionId)
+        var committed = false
         try {
             FileInputStream(apkFile).use { input ->
                 session.openWrite("Nova.apk", 0, apkFile.length()).use { out ->
@@ -313,9 +326,12 @@ class UpdateManager(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
             val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, piFlags)
             session.commit(pendingIntent.intentSender)
-        } catch (e: Exception) {
-            session.abandon()
-            throw e
+            committed = true
+        } finally {
+            if (!committed) {
+                runCatching { session.abandon() }
+            }
+            runCatching { session.close() }
         }
     }
 }

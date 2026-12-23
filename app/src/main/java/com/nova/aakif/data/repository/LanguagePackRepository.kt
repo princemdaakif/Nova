@@ -13,12 +13,11 @@ import com.nova.aakif.data.model.formatByteSize
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -204,75 +203,64 @@ class LanguagePackRepository(private val context: Context) {
             return@withContext Result.failure(IllegalStateException(msg))
         }
 
-        val job = coroutineScope {
-            launch {
-                val modelFile = getSherpaModelFile(lang)
-                val tokensFile = getSherpaTokensFile(lang)
-                modelFile.parentFile?.mkdirs()
-                tokensFile.parentFile?.mkdirs()
+        val currentJob = currentCoroutineContext()[Job]
+        if (currentJob != null) activeJobs[lang.code] = currentJob
 
-                val tmpModel = File(modelFile.parentFile, "${modelFile.name}.tmp")
-                val tmpTokens = File(tokensFile.parentFile, "${tokensFile.name}.tmp")
+        val modelFile = getSherpaModelFile(lang)
+        val tokensFile = getSherpaTokensFile(lang)
+        modelFile.parentFile?.mkdirs()
+        tokensFile.parentFile?.mkdirs()
 
-                try {
-                    // 1. Download tokens.txt if missing or invalid
-                    if (!tokensFile.exists() || tokensFile.length() != lang.expectedTokensBytes) {
-                        updateSherpaStatus(lang.code, PackStatus.Downloading(0.01f, 0L, lang.totalDownloadBytes))
-                        downloadFileWithProgress(lang.huggingFaceTokensUrl, tmpTokens) { read, _ ->
-                            ensureActive()
-                            updateSherpaStatus(lang.code, PackStatus.Downloading(0.02f, read, lang.totalDownloadBytes))
-                        }
-                        if (!tmpTokens.renameTo(tokensFile)) {
-                            tmpTokens.copyTo(tokensFile, overwrite = true)
-                            tmpTokens.delete()
-                        }
-                    }
+        val tmpModel = File(modelFile.parentFile, "${modelFile.name}.tmp")
+        val tmpTokens = File(tokensFile.parentFile, "${tokensFile.name}.tmp")
 
-                    // 2. Download model.int8.onnx
-                    downloadFileWithProgress(lang.huggingFaceModelUrl, tmpModel) { read, total ->
-                        ensureActive()
-                        val denom = if (total > 0L) total else lang.expectedModelBytes
-                        val progress = (read.toFloat() / denom.toFloat()).coerceIn(0f, 0.99f)
-                        updateSherpaStatus(lang.code, PackStatus.Downloading(progress, read, denom))
-                    }
-                    if (!tmpModel.renameTo(modelFile)) {
-                        tmpModel.copyTo(modelFile, overwrite = true)
-                        tmpModel.delete()
-                    }
-
-                    // 3. Verify integrity
-                    updateSherpaStatus(lang.code, PackStatus.Verifying("Verifying ONNX model & tokens..."))
-                    if (!isSherpaPackValid(lang, modelFile, tokensFile)) {
-                        modelFile.delete()
-                        throw IllegalStateException("Verification failed: downloaded file size or header mismatch.")
-                    }
-
-                    updateSherpaStatus(
-                        lang.code,
-                        PackStatus.Installed(modelFile.length() + tokensFile.length(), verified = true)
-                    )
-                } catch (e: CancellationException) {
-                    tmpModel.delete()
-                    tmpTokens.delete()
-                    updateSherpaStatus(lang.code, PackStatus.NotInstalled)
-                    throw e
-                } catch (e: Exception) {
-                    tmpModel.delete()
-                    tmpTokens.delete()
-                    updateSherpaStatus(lang.code, PackStatus.Error(e.message ?: "Download failed"))
-                    throw e
+        return@withContext try {
+            // 1. Download tokens.txt if missing or invalid
+            val tokensInvalid = !tokensFile.exists() ||
+                tokensFile.length() < 1_000L ||
+                kotlin.math.abs(tokensFile.length() - lang.expectedTokensBytes) > 50_000L
+            if (tokensInvalid) {
+                updateSherpaStatus(lang.code, PackStatus.Downloading(0.01f, 0L, lang.totalDownloadBytes))
+                downloadFileWithProgress(lang.huggingFaceTokensUrl, tmpTokens) { read, _ ->
+                    ensureActive()
+                    updateSherpaStatus(lang.code, PackStatus.Downloading(0.02f, read, lang.totalDownloadBytes))
                 }
+                replaceAtomically(tmpTokens, tokensFile)
             }
-        }
-        activeJobs[lang.code] = job
-        return@withContext runCatching {
-            job.join()
-            val status = _packStatuses.value[lang.code]
-            if (status is PackStatus.Error) {
-                throw IllegalStateException(status.message)
+
+            // 2. Download model.int8.onnx
+            downloadFileWithProgress(lang.huggingFaceModelUrl, tmpModel) { read, total ->
+                ensureActive()
+                val denom = if (total > 0L) total else lang.expectedModelBytes
+                val progress = (read.toFloat() / denom.toFloat()).coerceIn(0f, 0.99f)
+                updateSherpaStatus(lang.code, PackStatus.Downloading(progress, read, denom))
             }
-        }.also {
-            activeJobs.remove(lang.code)
+            replaceAtomically(tmpModel, modelFile)
+
+            // 3. Verify integrity
+            updateSherpaStatus(lang.code, PackStatus.Verifying("Verifying ONNX model & tokens..."))
+            if (!isSherpaPackValid(lang, modelFile, tokensFile)) {
+                modelFile.delete()
+                throw IllegalStateException("Verification failed: downloaded file size or header mismatch.")
+            }
+
+            updateSherpaStatus(
+                lang.code,
+                PackStatus.Installed(modelFile.length() + tokensFile.length(), verified = true)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            tmpModel.delete()
+            tmpTokens.delete()
+            updateSherpaStatus(lang.code, PackStatus.NotInstalled)
+            Result.failure(e)
+        } catch (e: Exception) {
+            tmpModel.delete()
+            tmpTokens.delete()
+            updateSherpaStatus(lang.code, PackStatus.Error(e.message ?: "Download failed"))
+            Result.failure(e)
+        } finally {
+            activeJobs.remove(lang.code, currentJob)
         }
     }
 
@@ -320,13 +308,17 @@ class LanguagePackRepository(private val context: Context) {
             return@withContext Result.failure(IllegalStateException(msg))
         }
 
+        val currentJob = currentCoroutineContext()[Job]
+        if (currentJob != null) activeJobs[variant.id] = currentJob
+
         val zipFile = File(voskRoot, "${variant.id}.zip.tmp")
         val targetDir = getVoskModelDir(variant)
         val stagingDir = File(voskRoot, "${variant.id}.staging")
 
-        return@withContext runCatching {
+        return@withContext try {
             updateVoskStatus(variant.id, PackStatus.Downloading(0.01f, 0L, variant.expectedZipBytes))
             downloadFileWithProgress(variant.url, zipFile) { read, total ->
+                ensureActive()
                 val denom = if (total > 0L) total else variant.expectedZipBytes
                 val prog = (read.toFloat() / denom.toFloat()).coerceIn(0f, 0.90f)
                 updateVoskStatus(variant.id, PackStatus.Downloading(prog, read, denom))
@@ -350,14 +342,19 @@ class LanguagePackRepository(private val context: Context) {
             }
             val size = targetDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             updateVoskStatus(variant.id, PackStatus.Installed(size, verified = true))
-        }.onFailure { e ->
+            Result.success(Unit)
+        } catch (e: CancellationException) {
             zipFile.delete()
             stagingDir.deleteRecursively()
-            if (e is CancellationException) {
-                updateVoskStatus(variant.id, PackStatus.NotInstalled)
-            } else {
-                updateVoskStatus(variant.id, PackStatus.Error(e.message ?: "Vosk download failed"))
-            }
+            updateVoskStatus(variant.id, PackStatus.NotInstalled)
+            Result.failure(e)
+        } catch (e: Exception) {
+            zipFile.delete()
+            stagingDir.deleteRecursively()
+            updateVoskStatus(variant.id, PackStatus.Error(e.message ?: "Vosk download failed"))
+            Result.failure(e)
+        } finally {
+            activeJobs.remove(variant.id, currentJob)
         }
     }
 
@@ -545,32 +542,37 @@ class LanguagePackRepository(private val context: Context) {
             onStatus(PackStatus.Error(msg))
             return@withContext Result.failure(IllegalStateException(msg))
         }
+        val currentJob = currentCoroutineContext()[Job]
+        if (currentJob != null) activeJobs[key] = currentJob
+
         destination.parentFile?.mkdirs()
         val tmpFile = File(destination.parentFile, "${destination.name}.tmp")
-        return@withContext runCatching {
+        return@withContext try {
             onStatus(PackStatus.Downloading(0.01f, 0L, expectedBytes))
             downloadFileWithProgress(url, tmpFile) { read, total ->
+                ensureActive()
                 val denom = if (total > 0L) total else expectedBytes
                 val prog = (read.toFloat() / denom.toFloat()).coerceIn(0f, 0.99f)
                 onStatus(PackStatus.Downloading(prog, read, denom))
             }
-            if (!tmpFile.renameTo(destination)) {
-                tmpFile.copyTo(destination, overwrite = true)
-                tmpFile.delete()
-            }
+            replaceAtomically(tmpFile, destination)
             onStatus(PackStatus.Verifying("Verifying $label..."))
             if (!isOnnxFileValid(destination, expectedBytes)) {
                 destination.delete()
                 throw IllegalStateException("Verification failed for $label.")
             }
             onStatus(PackStatus.Installed(destination.length(), verified = true))
-        }.onFailure { e ->
+            Result.success(Unit)
+        } catch (e: CancellationException) {
             tmpFile.delete()
-            if (e is CancellationException) {
-                onStatus(PackStatus.NotInstalled)
-            } else {
-                onStatus(PackStatus.Error(e.message ?: "Download failed"))
-            }
+            onStatus(PackStatus.NotInstalled)
+            Result.failure(e)
+        } catch (e: Exception) {
+            tmpFile.delete()
+            onStatus(PackStatus.Error(e.message ?: "Download failed"))
+            Result.failure(e)
+        } finally {
+            activeJobs.remove(key, currentJob)
         }
     }
 
@@ -627,72 +629,68 @@ class LanguagePackRepository(private val context: Context) {
             return@withContext Result.failure(IllegalStateException(msg))
         }
 
-        val job = coroutineScope {
-            launch {
-                val dir = getMixedModelDir(variant).apply { mkdirs() }
-                val enc = File(dir, variant.encoderFile)
-                val dec = File(dir, variant.decoderFile)
-                val tok = File(dir, variant.tokensFile)
-                val tmpEnc = File(dir, "${variant.encoderFile}.tmp")
-                val tmpDec = File(dir, "${variant.decoderFile}.tmp")
-                val tmpTok = File(dir, "${variant.tokensFile}.tmp")
+        val currentJob = currentCoroutineContext()[Job]
+        if (currentJob != null) activeJobs[variant.id] = currentJob
 
-                try {
-                    val totalAll = variant.totalDownloadBytes
-                    updateMixedStatus(variant.id, PackStatus.Downloading(0.01f, 0L, totalAll))
+        val dir = getMixedModelDir(variant).apply { mkdirs() }
+        val enc = File(dir, variant.encoderFile)
+        val dec = File(dir, variant.decoderFile)
+        val tok = File(dir, variant.tokensFile)
+        val tmpEnc = File(dir, "${variant.encoderFile}.tmp")
+        val tmpDec = File(dir, "${variant.decoderFile}.tmp")
+        val tmpTok = File(dir, "${variant.tokensFile}.tmp")
 
-                    downloadFileWithProgress(variant.tokensUrl, tmpTok) { read, _ ->
-                        ensureActive()
-                        updateMixedStatus(variant.id, PackStatus.Downloading(0.02f, read, totalAll))
-                    }
-                    replaceAtomically(tmpTok, tok)
+        return@withContext try {
+            val totalAll = variant.totalDownloadBytes
+            updateMixedStatus(variant.id, PackStatus.Downloading(0.01f, 0L, totalAll))
 
-                    downloadFileWithProgress(variant.encoderUrl, tmpEnc) { read, _ ->
-                        ensureActive()
-                        val done = variant.expectedTokensBytes + read
-                        updateMixedStatus(
-                            variant.id,
-                            PackStatus.Downloading((done.toFloat() / totalAll.toFloat()).coerceIn(0f, 0.99f), done, totalAll)
-                        )
-                    }
-                    replaceAtomically(tmpEnc, enc)
-
-                    downloadFileWithProgress(variant.decoderUrl, tmpDec) { read, _ ->
-                        ensureActive()
-                        val done = variant.expectedTokensBytes + variant.expectedEncoderBytes + read
-                        updateMixedStatus(
-                            variant.id,
-                            PackStatus.Downloading((done.toFloat() / totalAll.toFloat()).coerceIn(0f, 0.99f), done, totalAll)
-                        )
-                    }
-                    replaceAtomically(tmpDec, dec)
-
-                    updateMixedStatus(variant.id, PackStatus.Verifying("Verifying ${variant.displayName}..."))
-                    if (getValidWhisperPaths(variant) == null) {
-                        dir.deleteRecursively()
-                        throw IllegalStateException("Verification failed for ${variant.displayName}.")
-                    }
-                    updateMixedStatus(
-                        variant.id,
-                        PackStatus.Installed(enc.length() + dec.length() + tok.length(), verified = true)
-                    )
-                } catch (e: CancellationException) {
-                    tmpEnc.delete(); tmpDec.delete(); tmpTok.delete()
-                    updateMixedStatus(variant.id, PackStatus.NotInstalled)
-                    throw e
-                } catch (e: Exception) {
-                    tmpEnc.delete(); tmpDec.delete(); tmpTok.delete()
-                    updateMixedStatus(variant.id, PackStatus.Error(e.message ?: "Download failed"))
-                    throw e
-                }
+            downloadFileWithProgress(variant.tokensUrl, tmpTok) { read, _ ->
+                ensureActive()
+                updateMixedStatus(variant.id, PackStatus.Downloading(0.02f, read, totalAll))
             }
+            replaceAtomically(tmpTok, tok)
+
+            downloadFileWithProgress(variant.encoderUrl, tmpEnc) { read, _ ->
+                ensureActive()
+                val done = variant.expectedTokensBytes + read
+                updateMixedStatus(
+                    variant.id,
+                    PackStatus.Downloading((done.toFloat() / totalAll.toFloat()).coerceIn(0f, 0.99f), done, totalAll)
+                )
+            }
+            replaceAtomically(tmpEnc, enc)
+
+            downloadFileWithProgress(variant.decoderUrl, tmpDec) { read, _ ->
+                ensureActive()
+                val done = variant.expectedTokensBytes + variant.expectedEncoderBytes + read
+                updateMixedStatus(
+                    variant.id,
+                    PackStatus.Downloading((done.toFloat() / totalAll.toFloat()).coerceIn(0f, 0.99f), done, totalAll)
+                )
+            }
+            replaceAtomically(tmpDec, dec)
+
+            updateMixedStatus(variant.id, PackStatus.Verifying("Verifying ${variant.displayName}..."))
+            if (getValidWhisperPaths(variant) == null) {
+                dir.deleteRecursively()
+                throw IllegalStateException("Verification failed for ${variant.displayName}.")
+            }
+            updateMixedStatus(
+                variant.id,
+                PackStatus.Installed(enc.length() + dec.length() + tok.length(), verified = true)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            tmpEnc.delete(); tmpDec.delete(); tmpTok.delete()
+            updateMixedStatus(variant.id, PackStatus.NotInstalled)
+            Result.failure(e)
+        } catch (e: Exception) {
+            tmpEnc.delete(); tmpDec.delete(); tmpTok.delete()
+            updateMixedStatus(variant.id, PackStatus.Error(e.message ?: "Download failed"))
+            Result.failure(e)
+        } finally {
+            activeJobs.remove(variant.id, currentJob)
         }
-        activeJobs[variant.id] = job
-        return@withContext runCatching {
-            job.join()
-            val status = _mixedStatuses.value[variant.id]
-            if (status is PackStatus.Error) throw IllegalStateException(status.message)
-        }.also { activeJobs.remove(variant.id) }
     }
 
     suspend fun deleteMixedAsrPack(variant: MixedAsrModelVariant) = withContext(Dispatchers.IO) {
