@@ -1,5 +1,11 @@
 package com.nova.aakif.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -64,6 +70,13 @@ object NovaRoutes {
     const val TOOLS = "tools"
 }
 
+private val secondaryRoutes = setOf(
+    NovaRoutes.JSON_EDITOR,
+    NovaRoutes.VOICE_LOCK,
+    NovaRoutes.MY_WORDS,
+    NovaRoutes.TOOLS
+)
+
 private data class NavTab(
     val route: String,
     val label: String,
@@ -72,35 +85,26 @@ private data class NavTab(
 )
 
 @Composable
-fun NovaApp(viewModel: NovaViewModel) {
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
-    val packStatuses by viewModel.packStatuses.collectAsStateWithLifecycle()
-    val voskStatuses by viewModel.voskStatuses.collectAsStateWithLifecycle()
-    val speakerStatuses by viewModel.speakerStatuses.collectAsStateWithLifecycle()
-    val mixedStatuses by viewModel.mixedStatuses.collectAsStateWithLifecycle()
-    val vadStatus by viewModel.vadStatus.collectAsStateWithLifecycle()
-    val bundleState by viewModel.bundleState.collectAsStateWithLifecycle()
-    val voiceProfileSummary by viewModel.voiceProfileSummary.collectAsStateWithLifecycle()
-    val dictionary by viewModel.dictionary.collectAsStateWithLifecycle()
-    val toolsData by viewModel.toolsData.collectAsStateWithLifecycle()
-    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-    val comparisonResults by viewModel.comparisonResults.collectAsStateWithLifecycle()
-    val isComparingModels by viewModel.isComparingModels.collectAsStateWithLifecycle()
-    val commandPreview by viewModel.commandPreview.collectAsStateWithLifecycle()
-    val recordingLevel by viewModel.recordingLevel.collectAsStateWithLifecycle()
-    val isRecordingClip by viewModel.isRecordingClip.collectAsStateWithLifecycle()
-    val lastVoiceTestResult by viewModel.lastVoiceTestResult.collectAsStateWithLifecycle()
-    val loadedRamSummary by viewModel.loadedRamSummary.collectAsStateWithLifecycle()
-    val history by viewModel.history.collectAsStateWithLifecycle()
-    val ttsStatus by viewModel.ttsStatus.collectAsStateWithLifecycle()
-    val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
-    val permissions by viewModel.permissions.collectAsStateWithLifecycle()
-    val freeStorageBytes by viewModel.freeStorageBytes.collectAsStateWithLifecycle()
-    val wakeVocabResult by viewModel.wakeVocabResult.collectAsStateWithLifecycle()
+private fun NovaSnackbarObserver(
+    viewModel: NovaViewModel,
+    snackbarHostState: SnackbarHostState
+) {
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+    LaunchedEffect(uiMessage) {
+        uiMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearMessage()
+        }
+    }
+}
 
-    val uiLangInfo = LanguageCatalog.byCode(settings.uiLanguage)
+@Composable
+fun NovaApp(viewModel: NovaViewModel) {
+    // Only collect settings at the root so high-frequency flows (audio levels, partials, downloads)
+    // never force the Scaffold, NavigationBar, or sibling screens to recompose.
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+
+    val uiLangInfo = remember(settings.uiLanguage) { LanguageCatalog.byCode(settings.uiLanguage) }
     val layoutDirection = if (uiLangInfo.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     val strings = remember(settings.uiLanguage) { UiStringCatalog.forLanguage(settings.uiLanguage) }
 
@@ -108,14 +112,12 @@ fun NovaApp(viewModel: NovaViewModel) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: NovaRoutes.HOME
     var jsonEditorLanguage by remember { mutableStateOf(settings.activeSpeechLanguage) }
+    val startDestination = remember {
+        if (settings.onboardingCompleted) NovaRoutes.HOME else NovaRoutes.SETUP
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(uiMessage) {
-        uiMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearMessage()
-        }
-    }
+    NovaSnackbarObserver(viewModel = viewModel, snackbarHostState = snackbarHostState)
 
     val tabs = remember(strings) {
         listOf(
@@ -126,21 +128,20 @@ fun NovaApp(viewModel: NovaViewModel) {
         )
     }
 
-    val navigateToTab: (String) -> Unit = { route ->
-        navController.navigate(route) {
-            popUpTo(NovaRoutes.HOME) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+    val navigateToTab: (String) -> Unit = remember(navController) {
+        { route ->
+            navController.navigate(route) {
+                popUpTo(NovaRoutes.HOME) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
         NovaTheme(themeMode = settings.themeMode) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val isSecondaryScreen = currentRoute == NovaRoutes.JSON_EDITOR ||
-                    currentRoute == NovaRoutes.VOICE_LOCK ||
-                    currentRoute == NovaRoutes.MY_WORDS ||
-                    currentRoute == NovaRoutes.TOOLS
+                val isSecondaryScreen = currentRoute in secondaryRoutes
                 val useRail = maxWidth >= 600.dp && !isSecondaryScreen
                 val showBottomBar = !useRail && !isSecondaryScreen
 
@@ -188,9 +189,56 @@ fun NovaApp(viewModel: NovaViewModel) {
                         ) {
                             NavHost(
                                 navController = navController,
-                                startDestination = if (settings.onboardingCompleted) NovaRoutes.HOME else NovaRoutes.SETUP
+                                startDestination = startDestination,
+                                enterTransition = {
+                                    if (targetState.destination.route in secondaryRoutes) {
+                                        slideInHorizontally(
+                                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                            initialOffsetX = { it / 4 }
+                                        ) + fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing))
+                                    } else {
+                                        fadeIn(animationSpec = tween(150, easing = FastOutSlowInEasing))
+                                    }
+                                },
+                                exitTransition = {
+                                    if (targetState.destination.route in secondaryRoutes) {
+                                        slideOutHorizontally(
+                                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { -it / 8 }
+                                        ) + fadeOut(animationSpec = tween(160, easing = FastOutSlowInEasing))
+                                    } else {
+                                        fadeOut(animationSpec = tween(130, easing = FastOutSlowInEasing))
+                                    }
+                                },
+                                popEnterTransition = {
+                                    if (initialState.destination.route in secondaryRoutes) {
+                                        slideInHorizontally(
+                                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                            initialOffsetX = { -it / 8 }
+                                        ) + fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing))
+                                    } else {
+                                        fadeIn(animationSpec = tween(150, easing = FastOutSlowInEasing))
+                                    }
+                                },
+                                popExitTransition = {
+                                    if (initialState.destination.route in secondaryRoutes) {
+                                        slideOutHorizontally(
+                                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { it / 4 }
+                                        ) + fadeOut(animationSpec = tween(160, easing = FastOutSlowInEasing))
+                                    } else {
+                                        fadeOut(animationSpec = tween(130, easing = FastOutSlowInEasing))
+                                    }
+                                }
                             ) {
                                 composable(NovaRoutes.HOME) {
+                                    val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+                                    val packStatuses by viewModel.packStatuses.collectAsStateWithLifecycle()
+                                    val history by viewModel.history.collectAsStateWithLifecycle()
+                                    val ttsStatus by viewModel.ttsStatus.collectAsStateWithLifecycle()
+                                    val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
+                                    val voiceProfileSummary by viewModel.voiceProfileSummary.collectAsStateWithLifecycle()
+                                    val commandPreview by viewModel.commandPreview.collectAsStateWithLifecycle()
                                     val lockBadge = when {
                                         settings.voiceProfileNeedsReenroll && voiceProfileSummary.enrolled -> "Voice Lock: Re-enroll needed"
                                         settings.voiceLockEnabled && voiceProfileSummary.enrolled -> "My Voice Only: ON"
@@ -227,6 +275,15 @@ fun NovaApp(viewModel: NovaViewModel) {
                                 }
 
                                 composable(NovaRoutes.LANGUAGES) {
+                                    val packStatuses by viewModel.packStatuses.collectAsStateWithLifecycle()
+                                    val voskStatuses by viewModel.voskStatuses.collectAsStateWithLifecycle()
+                                    val mixedStatuses by viewModel.mixedStatuses.collectAsStateWithLifecycle()
+                                    val speakerStatuses by viewModel.speakerStatuses.collectAsStateWithLifecycle()
+                                    val vadStatus by viewModel.vadStatus.collectAsStateWithLifecycle()
+                                    val bundleState by viewModel.bundleState.collectAsStateWithLifecycle()
+                                    val comparisonResults by viewModel.comparisonResults.collectAsStateWithLifecycle()
+                                    val isComparingModels by viewModel.isComparingModels.collectAsStateWithLifecycle()
+                                    val freeStorageBytes by viewModel.freeStorageBytes.collectAsStateWithLifecycle()
                                     LanguagesScreen(
                                         strings = strings,
                                         settings = settings,
@@ -266,6 +323,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                 }
 
                                 composable(NovaRoutes.SETUP) {
+                                    val permissions by viewModel.permissions.collectAsStateWithLifecycle()
                                     PermissionsScreen(
                                         strings = strings,
                                         permissions = permissions,
@@ -279,6 +337,11 @@ fun NovaApp(viewModel: NovaViewModel) {
                                 }
 
                                 composable(NovaRoutes.SETTINGS) {
+                                    val voiceProfileSummary by viewModel.voiceProfileSummary.collectAsStateWithLifecycle()
+                                    val vadStatus by viewModel.vadStatus.collectAsStateWithLifecycle()
+                                    val loadedRamSummary by viewModel.loadedRamSummary.collectAsStateWithLifecycle()
+                                    val wakeVocabResult by viewModel.wakeVocabResult.collectAsStateWithLifecycle()
+                                    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
                                     SettingsScreen(
                                         strings = strings,
                                         settings = settings,
@@ -314,6 +377,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                 }
 
                                 composable(NovaRoutes.TOOLS) {
+                                    val toolsData by viewModel.toolsData.collectAsStateWithLifecycle()
                                     ToolsAndRoutinesScreen(
                                         toolsData = toolsData,
                                         onAddRoutine = { trigger, steps -> viewModel.addRoutine(trigger, steps) },
@@ -328,6 +392,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                 }
 
                                 composable(NovaRoutes.MY_WORDS) {
+                                    val dictionary by viewModel.dictionary.collectAsStateWithLifecycle()
                                     MyWordsScreen(
                                         dictionary = dictionary,
                                         onAddNickname = { nick, name, phone -> viewModel.addNickname(nick, name, phone) },
@@ -342,6 +407,12 @@ fun NovaApp(viewModel: NovaViewModel) {
                                 }
 
                                 composable(NovaRoutes.VOICE_LOCK) {
+                                    val voiceProfileSummary by viewModel.voiceProfileSummary.collectAsStateWithLifecycle()
+                                    val speakerStatuses by viewModel.speakerStatuses.collectAsStateWithLifecycle()
+                                    val vadStatus by viewModel.vadStatus.collectAsStateWithLifecycle()
+                                    val isRecordingClip by viewModel.isRecordingClip.collectAsStateWithLifecycle()
+                                    val recordingLevel by viewModel.recordingLevel.collectAsStateWithLifecycle()
+                                    val lastVoiceTestResult by viewModel.lastVoiceTestResult.collectAsStateWithLifecycle()
                                     VoiceLockScreen(
                                         settings = settings,
                                         profileSummary = voiceProfileSummary,

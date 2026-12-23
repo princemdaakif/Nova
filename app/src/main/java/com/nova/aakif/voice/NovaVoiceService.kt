@@ -388,7 +388,6 @@ class NovaVoiceService : Service() {
             }
 
             app.voiceCoordinator.updateSessionCountdown(remainingSec)
-            showMicIndicator("Listening • ${remainingSec}s", isActiveSession = true)
 
             val ownerSpokeCommand = app.voiceCoordinator.captureAndHandleCommand(
                 fromWakeWord = false,

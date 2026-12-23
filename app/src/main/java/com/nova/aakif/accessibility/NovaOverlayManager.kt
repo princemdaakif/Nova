@@ -32,7 +32,16 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
     private var lastPillStrokeColor: Int = 0
     private var lastCaptionText: String = ""
     private var lastConfirmText: String = ""
+    @Volatile
+    private var pillTapListener: (() -> Unit)? = null
+    @Volatile
+    private var confirmTapListener: (() -> Unit)? = null
+    @Volatile
+    private var cancelTapListener: (() -> Unit)? = null
     private val hideBannerRunnable = Runnable { clearBannerInternal() }
+
+    fun hasActiveOverlay(): Boolean =
+        numbersRootView != null || micContainerView != null || bannerView != null
 
     private fun overlayWindowType(): Int {
         return if (isAccessibilityOverlay) {
@@ -201,6 +210,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                     elevation = 10f * density
                     isClickable = true
                     contentDescription = "Nova listening indicator. Tap to stop session."
+                    setOnClickListener { pillTapListener?.invoke() }
                 }
                 val caption = TextView(context).apply {
                     setTextColor(Color.WHITE)
@@ -263,6 +273,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                     }
                     isClickable = true
                     tag = "overlay_cancel_btn"
+                    setOnClickListener { cancelTapListener?.invoke() }
                 }
                 val confirmBtn = TextView(context).apply {
                     text = "Confirm"
@@ -277,6 +288,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                     }
                     isClickable = true
                     tag = "overlay_confirm_btn"
+                    setOnClickListener { confirmTapListener?.invoke() }
                 }
                 buttonsRow.addView(cancelBtn, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -323,6 +335,10 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                 }
             }
 
+            pillTapListener = onPillTap
+            confirmTapListener = onConfirmTap
+            cancelTapListener = onCancelTap
+
             if (lastPillText != displayText) {
                 micPillView?.text = displayText
                 lastPillText = displayText
@@ -336,7 +352,6 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                 lastPillBgColor = bgColor
                 lastPillStrokeColor = strokeColor
             }
-            micPillView?.setOnClickListener { onPillTap?.invoke() }
 
             if (lastCaptionText != partialCaption) {
                 lastCaptionText = partialCaption
@@ -356,8 +371,6 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                 confirmRowView?.apply {
                     if (normConfirm.isNotBlank()) {
                         confirmLabelView?.text = normConfirm
-                        findViewWithTag<TextView>("overlay_confirm_btn")?.setOnClickListener { onConfirmTap?.invoke() }
-                        findViewWithTag<TextView>("overlay_cancel_btn")?.setOnClickListener { onCancelTap?.invoke() }
                         visibility = View.VISIBLE
                     } else {
                         visibility = View.GONE
@@ -401,6 +414,9 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
         lastPillStrokeColor = 0
         lastCaptionText = ""
         lastConfirmText = ""
+        pillTapListener = null
+        confirmTapListener = null
+        cancelTapListener = null
         if (view != null) {
             runCatching { windowManager?.removeView(view) }
         }

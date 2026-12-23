@@ -460,7 +460,13 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
     fun setVoiceLockEnabled(enabled: Boolean) {
         viewModelScope.launch {
             app.preferences.setVoiceLockEnabled(enabled)
-            if (enabled) app.speakerEngine.preload(settings.value.speakerModelVariant)
+            if (enabled) {
+                withContext(Dispatchers.IO) {
+                    app.speakerEngine.preload(settings.value.speakerModelVariant)
+                }
+                userManuallyStoppedWake = false
+                ensureWakeServiceStarted(showMissingMicError = false, ignoreManualStop = true)
+            }
             _uiMessage.value = if (enabled) "Voice Lock enabled." else "Voice Lock disabled."
         }
     }
@@ -514,7 +520,9 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess {
                 app.preferences.setVoiceProfileNeedsReenroll(false)
                 app.preferences.setVoiceLockEnabled(true)
-                onDone(true, "Voice profile encrypted and saved on this phone.")
+                userManuallyStoppedWake = false
+                ensureWakeServiceStarted(showMissingMicError = false, ignoreManualStop = true)
+                onDone(true, "Voice profile saved & wake listening started!")
             }.onFailure {
                 onDone(false, it.message ?: "Could not save voice profile.")
             }

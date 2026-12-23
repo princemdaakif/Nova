@@ -25,6 +25,7 @@ class NovaAccessibilityService : AccessibilityService() {
     private var overlayManager: NovaOverlayManager? = null
     private var currentNumberedNodes: List<NumberedNode> = emptyList()
     private var currentPackageName: String = ""
+    private var lastSafetyCheckMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -38,10 +39,19 @@ class NovaAccessibilityService : AccessibilityService() {
         if (pkg.isNotEmpty()) {
             currentPackageName = pkg
         }
+        val overlay = overlayManager
+        val hasUiOverlay = currentNumberedNodes.isNotEmpty() || overlay?.hasActiveOverlay() == true
+        if (!hasUiOverlay) return
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        val isWindowChange = event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (!isWindowChange && (now - lastSafetyCheckMs) < 350L) return
+        lastSafetyCheckMs = now
+
         // Immediately hide numbers & mic overlays if user enters a sensitive screen
         if (SensitiveScreenGuard.evaluate(rootInActiveWindow, currentPackageName).isSensitive) {
             if (currentNumberedNodes.isNotEmpty()) hideNumbers()
-            overlayManager?.hideMicIndicator()
+            overlay?.hideMicIndicator()
         }
     }
 

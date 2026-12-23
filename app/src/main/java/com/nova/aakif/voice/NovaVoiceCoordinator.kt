@@ -154,10 +154,21 @@ class NovaVoiceCoordinator(
                 false
             }
             VoiceMatchDecision.OTHER_VOICE -> {
-                // Silently ignore unrecognized speakers
+                // Discreetly ignore unrecognized speakers (no TTS, no action), while updating badge so owner can diagnose false rejects
+                val pct = (res.score * 100).toInt()
+                _state.value = _state.value.copy(
+                    statusDetail = "Voice Lock ignored speech ($pct% match). Say \"${settings.wakeWord}\" clearly.",
+                    lastVoiceBadge = "Voice mismatch ($pct%)"
+                )
                 false
             }
             VoiceMatchDecision.NOT_ENROLLED, VoiceMatchDecision.MODEL_MISSING -> true
+        }
+    }
+
+    private fun updatePartial(partial: String) {
+        if (_state.value.partialTranscript != partial) {
+            _state.value = _state.value.copy(partialTranscript = partial)
         }
     }
 
@@ -200,7 +211,7 @@ class NovaVoiceCoordinator(
                         languageCode = MIXED_LANGUAGE_CODE,
                         vadSensitivity = settings.vadSensitivity,
                         pauseTimeoutMs = settings.pauseTimeoutMs,
-                        onPartial = { partial -> _state.value = _state.value.copy(partialTranscript = partial) },
+                        onPartial = ::updatePartial,
                         onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
                     )
                     res to "${bestMixed.displayName}${if (voiceLockActive) " + Voice Lock" else ""}"
@@ -209,7 +220,7 @@ class NovaVoiceCoordinator(
                         languageCode = "hi",
                         vadSensitivity = settings.vadSensitivity,
                         pauseTimeoutMs = settings.pauseTimeoutMs,
-                        onPartial = { partial -> _state.value = _state.value.copy(partialTranscript = partial) },
+                        onPartial = ::updatePartial,
                         onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
                     )
                     res to "IndicConformer HI Fallback"
@@ -218,7 +229,7 @@ class NovaVoiceCoordinator(
                         languageCode = "ur",
                         vadSensitivity = settings.vadSensitivity,
                         pauseTimeoutMs = settings.pauseTimeoutMs,
-                        onPartial = { partial -> _state.value = _state.value.copy(partialTranscript = partial) },
+                        onPartial = ::updatePartial,
                         onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
                     )
                     res to "IndicConformer UR Fallback"
@@ -233,7 +244,7 @@ class NovaVoiceCoordinator(
                         variant = settings.voskVariant,
                         vadSensitivity = settings.vadSensitivity,
                         silenceTimeoutMs = settings.pauseTimeoutMs,
-                        onPartial = { partial -> _state.value = _state.value.copy(partialTranscript = partial) }
+                        onPartial = ::updatePartial
                     )
                     voskRes to "Vosk Offline + Voice Lock"
                 } else if (voiceLockActive && languagePackRepository.getSherpaModelPaths("en") != null) {
@@ -241,14 +252,14 @@ class NovaVoiceCoordinator(
                         languageCode = "en",
                         vadSensitivity = settings.vadSensitivity,
                         pauseTimeoutMs = settings.pauseTimeoutMs,
-                        onPartial = { partial -> _state.value = _state.value.copy(partialTranscript = partial) },
+                        onPartial = ::updatePartial,
                         onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
                     )
                     sherpaRes to "Sherpa-ONNX + Voice Lock"
                 } else if (!voiceLockActive) {
                     val androidRes = androidSpeechBridge.recognizeEnglishOnce(
                         pauseTimeoutMs = settings.pauseTimeoutMs,
-                        onPartial = { partial -> _state.value = _state.value.copy(partialTranscript = partial) }
+                        onPartial = ::updatePartial
                     )
                     if (androidRes.isSuccess && androidRes.getOrNull()?.isNotBlank() == true) {
                         Result.success(CapturedSpeechResult(androidRes.getOrThrow())) to "Android On-Device"
@@ -258,7 +269,7 @@ class NovaVoiceCoordinator(
                             variant = settings.voskVariant,
                             vadSensitivity = settings.vadSensitivity,
                             silenceTimeoutMs = settings.pauseTimeoutMs,
-                            onPartial = { partial -> _state.value = _state.value.copy(partialTranscript = partial) }
+                            onPartial = ::updatePartial
                         )
                         voskRes to "Vosk Offline"
                     } else if (languagePackRepository.getSherpaModelPaths("en") != null) {
@@ -266,7 +277,7 @@ class NovaVoiceCoordinator(
                             languageCode = "en",
                             vadSensitivity = settings.vadSensitivity,
                             pauseTimeoutMs = settings.pauseTimeoutMs,
-                            onPartial = { partial -> _state.value = _state.value.copy(partialTranscript = partial) },
+                            onPartial = ::updatePartial,
                             onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
                         )
                         sherpaRes to "Sherpa-ONNX"
@@ -291,7 +302,7 @@ class NovaVoiceCoordinator(
                     languageCode = lang.code,
                     vadSensitivity = settings.vadSensitivity,
                     pauseTimeoutMs = settings.pauseTimeoutMs,
-                    onPartial = { partial -> _state.value = _state.value.copy(partialTranscript = partial) },
+                    onPartial = ::updatePartial,
                     onStatus = { msg -> _state.value = _state.value.copy(statusDetail = msg) }
                 )
                 res to if (voiceLockActive) "Sherpa IndicConformer + Voice Lock" else "Sherpa IndicConformer"

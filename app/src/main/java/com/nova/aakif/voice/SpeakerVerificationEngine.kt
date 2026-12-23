@@ -105,25 +105,98 @@ object SpeakerMath {
     }
 
     /**
-     * Combines centroid similarity (70%) and best enrolled sample similarity (30%)
-     * so quiet, noisy, and multilingual samples all verify reliably.
+     * Strips leading and trailing silence (and drops dead-air chunks) using 20ms frame RMS
+     * so speaker embeddings are computed from real speech instead of 70-80% background noise.
+     * Zero boxed allocations.
+     */
+    fun trimSilence(
+        samples: FloatArray,
+        sampleRate: Int,
+        paddingMs: Int = 120
+    ): FloatArray {
+        if (samples.size < sampleRate / 4) return samples
+        val frameSize = (sampleRate * 20 / 1000).coerceAtLeast(160) // 20ms = 320 samples @ 16kHz
+        val frameCount = samples.size / frameSize
+        if (frameCount <= 2) return samples
+
+        val rmsArr = FloatArray(frameCount)
+        var maxRms = 0f
+        var minRms = Float.MAX_VALUE
+        for (f in 0 until frameCount) {
+            val start = f * frameSize
+            var sumSq = 0.0
+            for (i in start until (start + frameSize)) {
+                val v = samples[i]
+                sumSq += v.toDouble() * v.toDouble()
+            }
+            val rms = sqrt(sumSq / frameSize).toFloat()
+            rmsArr[f] = rms
+            if (rms > maxRms) maxRms = rms
+            if (rms < minRms) minRms = rms
+        }
+        if (maxRms < 0.008f) return FloatArray(0)
+
+        val noiseFloor = if (minRms == Float.MAX_VALUE) 0f else minRms
+        val threshold = maxOf(
+            noiseFloor * 2.2f,
+            maxRms * 0.14f,
+            0.010f
+        )
+
+        var firstSpeech = -1
+        var lastSpeech = -1
+        for (f in 0 until frameCount) {
+            if (rmsArr[f] >= threshold) {
+                if (firstSpeech == -1) firstSpeech = f
+                lastSpeech = f
+            }
+        }
+        if (firstSpeech == -1) return FloatArray(0)
+
+        val padFrames = (paddingMs / 20).coerceAtLeast(1)
+        val startIdx = ((firstSpeech - padFrames).coerceAtLeast(0)) * frameSize
+        val endIdx = ((lastSpeech + padFrames + 1).coerceAtMost(frameCount) * frameSize)
+            .coerceAtMost(samples.size)
+        if (endIdx <= startIdx) return samples
+        return samples.copyOfRange(startIdx, endIdx)
+    }
+
+    /**
+     * Combines centroid similarity and best enrolled sample similarity so quiet, noisy,
+     * multilingual, and short wake-word clips all verify reliably.
      *
-     * Uncertainty band: [threshold - 0.11, threshold) => UNSURE (ask user to repeat & do nothing)
-     * Below (threshold - 0.11) => OTHER_VOICE (silently ignore)
+     * For normal-length speech (>= 1.5s): 70% centroid + 30% best sample at [threshold].
+     * For short wake-word clips (< 1.5s): 55% centroid + 45% best sample with a modest
+     * short-utterance allowance (up to -0.08, floored at 0.42) so saying "Hey Nova" matches
+     * the enrolled trigger clip reliably while still rejecting other voices.
+     *
+     * Uncertainty band: [effectiveThreshold - 0.11, effectiveThreshold) => UNSURE
+     * Below (effectiveThreshold - 0.11) => OTHER_VOICE (silently ignore)
      */
     fun evaluateScore(
         probe: FloatArray,
         centroid: FloatArray,
         samples: List<FloatArray>,
-        threshold: Float
+        threshold: Float,
+        speechDurationSec: Float = 2.0f
     ): Pair<VoiceMatchDecision, Float> {
         val normProbe = l2Normalize(probe)
         val centroidScore = cosineSimilarity(normProbe, centroid)
         val bestSampleScore = samples.maxOfOrNull { cosineSimilarity(normProbe, it) } ?: centroidScore
-        val combined = (centroidScore * 0.70f) + (bestSampleScore * 0.30f)
-        val unsureFloor = (threshold - 0.11f).coerceAtLeast(0.20f)
+        val isShortWakeClip = speechDurationSec in 0.1f..1.49f
+        val combined = if (isShortWakeClip) {
+            (centroidScore * 0.55f) + (bestSampleScore * 0.45f)
+        } else {
+            (centroidScore * 0.70f) + (bestSampleScore * 0.30f)
+        }
+        val effectiveThreshold = if (isShortWakeClip) {
+            (threshold - 0.08f).coerceAtLeast(0.42f)
+        } else {
+            threshold
+        }
+        val unsureFloor = (effectiveThreshold - 0.11f).coerceAtLeast(0.20f)
         val decision = when {
-            combined >= threshold -> VoiceMatchDecision.MATCH
+            combined >= effectiveThreshold -> VoiceMatchDecision.MATCH
             combined >= unsureFloor -> VoiceMatchDecision.UNSURE
             else -> VoiceMatchDecision.OTHER_VOICE
         }
@@ -229,6 +302,11 @@ class SpeakerVerificationEngine(
         if (samples.size < sampleRate / 2) {
             return@withContext Result.failure(IllegalArgumentException("Voice clip too short. Speak for at least 0.6s."))
         }
+        val trimmed = SpeakerMath.trimSilence(samples, sampleRate)
+        val effective = when {
+            trimmed.size >= (sampleRate * 0.45f).toInt() -> trimmed
+            else -> samples
+        }
         val ext = getOrCreateExtractor(variant)
             ?: return@withContext Result.failure(
                 IllegalStateException("Speaker verification model is not downloaded yet.")
@@ -236,7 +314,7 @@ class SpeakerVerificationEngine(
         runCatching {
             val stream = ext.createStream()
             try {
-                stream.acceptWaveform(samples, sampleRate)
+                stream.acceptWaveform(effective, sampleRate)
                 stream.inputFinished()
                 if (!ext.isReady(stream)) {
                     error("Audio clip does not contain enough speech.")
@@ -313,18 +391,28 @@ class SpeakerVerificationEngine(
             return VoiceMatchResult(VoiceMatchDecision.MODEL_MISSING, message = "Speaker model not downloaded.")
         }
 
-        val emb = extractEmbedding(samples, sampleRate, verifyVariant).getOrElse {
+        val trimmed = SpeakerMath.trimSilence(samples, sampleRate)
+        val speechSamples = if (trimmed.size >= (sampleRate * 0.45f).toInt()) trimmed else samples
+        val speechDurationSec = speechSamples.size.toFloat() / sampleRate.coerceAtLeast(1)
+
+        val emb = extractEmbedding(speechSamples, sampleRate, verifyVariant).getOrElse {
             return VoiceMatchResult(
                 decision = VoiceMatchDecision.UNSURE,
                 threshold = threshold,
                 message = "Could not verify voice clearly. Please repeat."
             )
         }
-        val (decision, score) = SpeakerMath.evaluateScore(emb, profile.centroid, profile.samples, threshold)
+        val (decision, score) = SpeakerMath.evaluateScore(
+            probe = emb,
+            centroid = profile.centroid,
+            samples = profile.samples,
+            threshold = threshold,
+            speechDurationSec = speechDurationSec
+        )
         val msg = when (decision) {
             VoiceMatchDecision.MATCH -> "Voice verified (${(score * 100).toInt()}% match)"
             VoiceMatchDecision.UNSURE -> "Voice unsure (${(score * 100).toInt()}%). Please repeat."
-            VoiceMatchDecision.OTHER_VOICE -> "Ignored — unrecognized speaker."
+            VoiceMatchDecision.OTHER_VOICE -> "Ignored — unrecognized speaker (${(score * 100).toInt()}%)."
             else -> ""
         }
         return VoiceMatchResult(decision, score, threshold, msg)
@@ -347,39 +435,43 @@ class SpeakerVerificationEngine(
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
-        val recorder = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-        }.getOrElse {
-            return@withContext Result.failure(IllegalStateException("Microphone permission or device unavailable."))
-        }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
-            return@withContext Result.failure(IllegalStateException("Microphone unavailable"))
-        }
-        val out = ArrayList<Float>(sampleRate * 4)
+        val recorder = openRecorder(sampleRate, minBuf * 2)
+            ?: return@withContext Result.failure(IllegalStateException("Microphone permission or device unavailable."))
+        val maxSamples = ((sampleRate * (maxDurationMs + 250L)) / 1000L).toInt().coerceAtLeast(sampleRate)
+        var out = FloatArray(maxSamples)
+        var outSize = 0
         val buf = ShortArray(1600)
         val start = System.currentTimeMillis()
+        var lastLevelEmitMs = 0L
+        var readErrors = 0
         return@withContext try {
             recorder.startRecording()
             while (currentCoroutineContext().isActive && (System.currentTimeMillis() - start < maxDurationMs)) {
                 val read = recorder.read(buf, 0, buf.size)
-                if (read <= 0) continue
+                if (read <= 0) {
+                    readErrors++
+                    if (readErrors >= 20) break
+                    kotlinx.coroutines.delay(25L)
+                    continue
+                }
+                readErrors = 0
+                if (outSize + read > out.size) {
+                    out = out.copyOf((out.size * 2).coerceAtLeast(outSize + read))
+                }
                 var sumSq = 0.0
                 for (i in 0 until read) {
-                    val s = buf[i] / 32768.0f
-                    out.add(s)
-                    sumSq += buf[i].toDouble() * buf[i].toDouble()
+                    val raw = buf[i]
+                    out[outSize++] = raw / 32768.0f
+                    sumSq += raw.toDouble() * raw.toDouble()
                 }
-                val rms = sqrt(sumSq / read.coerceAtLeast(1)).toFloat()
-                onLevel((rms / 3500f).coerceIn(0f, 1f))
+                val now = System.currentTimeMillis()
+                if (now - lastLevelEmitMs >= 60L) {
+                    lastLevelEmitMs = now
+                    val rms = sqrt(sumSq / read.coerceAtLeast(1)).toFloat()
+                    onLevel((rms / 3500f).coerceIn(0f, 1f))
+                }
             }
-            Result.success(FloatArray(out.size) { i -> out[i] })
+            Result.success(if (outSize == out.size) out else out.copyOf(outSize))
         } catch (e: Throwable) {
             Result.failure(IllegalStateException(e.message ?: "Recording failed."))
         } finally {
@@ -387,6 +479,28 @@ class SpeakerVerificationEngine(
             runCatching { recorder.release() }
             onLevel(0f)
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openRecorder(sampleRate: Int, bufferSize: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            val rec = runCatching {
+                AudioRecord(
+                    source,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            }.getOrNull() ?: continue
+            if (rec.state == AudioRecord.STATE_INITIALIZED) return rec
+            runCatching { rec.release() }
+        }
+        return null
     }
 
     @Synchronized

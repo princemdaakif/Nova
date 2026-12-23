@@ -735,9 +735,12 @@ private fun MicHeroCard(
 
             if (voiceLockBadge.isNotBlank() || voiceState.lastVoiceBadge.isNotBlank()) {
                 val badgeText = voiceState.lastVoiceBadge.ifBlank { voiceLockBadge }
+                val isWarnBadge = badgeText.contains("Unsure") ||
+                    badgeText.contains("Re-enroll") ||
+                    badgeText.contains("mismatch", ignoreCase = true)
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (badgeText.contains("Unsure") || badgeText.contains("Re-enroll")) {
+                    color = if (isWarnBadge) {
                         NovaWarning.copy(alpha = 0.16f)
                     } else {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
@@ -749,7 +752,7 @@ private fun MicHeroCard(
                     Text(
                         text = badgeText,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (badgeText.contains("Unsure") || badgeText.contains("Re-enroll")) {
+                        color = if (isWarnBadge) {
                             NovaWarning
                         } else {
                             MaterialTheme.colorScheme.onPrimaryContainer

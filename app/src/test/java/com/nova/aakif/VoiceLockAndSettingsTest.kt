@@ -79,6 +79,54 @@ class VoiceLockAndSettingsTest {
     }
 
     @Test
+    fun speakerMath_trimSilenceStripsDeadAirAndPreservesSpeech() {
+        val sampleRate = 16000
+        val clip = FloatArray(sampleRate * 3) // 3s: 1.1s silence, 0.8s speech, 1.1s silence
+        for (i in (sampleRate * 11 / 10) until (sampleRate * 19 / 10)) {
+            // Simple audible sine-like alternating speech proxy
+            clip[i] = if ((i % 20) < 10) 0.25f else -0.25f
+        }
+        val trimmed = SpeakerMath.trimSilence(clip, sampleRate, paddingMs = 120)
+        // Expected ~0.8s + 0.24s padding = ~1.04s (well under 3.0s)
+        assertTrue("Expected trimmed < 1.5s, got ${trimmed.size}", trimmed.size in (sampleRate * 8 / 10)..(sampleRate * 15 / 10))
+
+        // Pure silence returns empty
+        val silent = FloatArray(sampleRate * 2) { 0.001f }
+        assertEquals(0, SpeakerMath.trimSilence(silent, sampleRate).size)
+    }
+
+    @Test
+    fun speakerMath_shortWakeClipCalibratesBestSampleAndThreshold() {
+        val enrolled = listOf(
+            SpeakerMath.l2Normalize(floatArrayOf(1f, 0f, 0f)),
+            SpeakerMath.l2Normalize(floatArrayOf(0.58f, 0.814f, 0f))
+        )
+        val centroid = SpeakerMath.averageEmbedding(enrolled)
+        val probe = floatArrayOf(0.58f, 0.814f, 0f)
+
+        // Short wake-word clip (< 1.5s) matches enrolled trigger clip even when centroid is dragged away
+        val (shortDecision, shortScore) = SpeakerMath.evaluateScore(
+            probe = probe,
+            centroid = centroid,
+            samples = enrolled,
+            threshold = 0.65f,
+            speechDurationSec = 0.8f
+        )
+        assertEquals(VoiceMatchDecision.MATCH, shortDecision)
+        assertTrue(shortScore >= 0.57f)
+
+        // Completely different speaker is still rejected on short clips
+        val (otherDecision, _) = SpeakerMath.evaluateScore(
+            probe = floatArrayOf(0f, 0f, 1f),
+            centroid = centroid,
+            samples = enrolled,
+            threshold = 0.65f,
+            speechDurationSec = 0.8f
+        )
+        assertEquals(VoiceMatchDecision.OTHER_VOICE, otherDecision)
+    }
+
+    @Test
     fun sileroVadThresholdsDecreaseAsSensitivityIncreases() {
         val quietHighSens = SileroVadEngine.sensitivityToSileroThreshold(0.90f)
         val defaultSens = SileroVadEngine.sensitivityToSileroThreshold(0.50f)
