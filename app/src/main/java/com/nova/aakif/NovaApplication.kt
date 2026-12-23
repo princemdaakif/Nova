@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 
 class NovaApplication : Application() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val preferences by lazy { NovaPreferences(this) }
     val userDictionaryStore by lazy { UserDictionaryStore(this) }
@@ -79,7 +79,7 @@ class NovaApplication : Application() {
             languagePackRepository.refreshAllStatuses()
             val s = preferences.current()
             UpdateCheckWorker.scheduleDaily(this@NovaApplication, s.autoUpdateEnabled)
-            preloadActiveModels()
+            // Models load lazily on first wake-service start or voice capture to avoid startup lag & RAM spikes.
         }
     }
 

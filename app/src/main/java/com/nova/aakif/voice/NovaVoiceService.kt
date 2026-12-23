@@ -23,6 +23,7 @@ import com.nova.aakif.NovaApplication
 import com.nova.aakif.R
 import com.nova.aakif.accessibility.NovaAccessibilityService
 import com.nova.aakif.accessibility.NovaOverlayManager
+import com.nova.aakif.data.model.VoskVariant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,6 +51,9 @@ class NovaVoiceService : Service() {
     private var screenOffOrLocked: Boolean = false
 
     private var modeChangedListener: Any? = null
+    private var lastNotifText: String = ""
+    private var lastNotifSession: Boolean = false
+    private var lastNotifMs: Long = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -245,8 +249,11 @@ class NovaVoiceService : Service() {
                 screenOffOrLocked = isDeviceLockedOrOff()
 
                 val settings = app.preferences.current()
-                val voskInstalled = app.languagePackRepository.isVoskInstalled(settings.voskVariant)
-                if (!voskInstalled) {
+                val activeVoskVariant = when {
+                    app.languagePackRepository.isVoskInstalled(settings.voskVariant) -> settings.voskVariant
+                    else -> VoskVariant.entries.firstOrNull { app.languagePackRepository.isVoskInstalled(it) }
+                }
+                if (activeVoskVariant == null) {
                     app.voiceCoordinator.setServiceRunning(
                         true,
                         "Service active (download Vosk English pack for wake word \"${settings.wakeWord}\")"
@@ -261,9 +268,9 @@ class NovaVoiceService : Service() {
                 )
                 hideMicIndicatorEverywhere()
 
-                app.voskEngine.listenForWakeWord(
+                val ranOk = app.voskEngine.listenForWakeWord(
                     wakePhrase = settings.wakeWord,
-                    variant = settings.voskVariant,
+                    variant = activeVoskVariant,
                     vadSensitivity = settings.vadSensitivity,
                     pauseTimeoutMs = settings.pauseTimeoutMs,
                     shouldPause = { isCallInProgress() }
@@ -328,7 +335,15 @@ class NovaVoiceService : Service() {
                     }
                     hideMicIndicatorEverywhere()
                 }
-                delay(350L)
+                if (ranOk) {
+                    delay(350L)
+                } else {
+                    app.voiceCoordinator.setServiceRunning(
+                        true,
+                        "Microphone busy or wake model unavailable — retrying..."
+                    )
+                    delay(3000L)
+                }
             }
         }
     }
@@ -417,9 +432,16 @@ class NovaVoiceService : Service() {
         serviceScope.launch {
             app.voiceCoordinator.state.collectLatest { st ->
                 if (st.isServiceRunning) {
-                    val nm = getSystemService(android.app.NotificationManager::class.java)
-                    runCatching {
-                        nm?.notify(NOTIFICATION_ID, buildNotification(st.statusDetail, st.isSessionActive))
+                    val now = System.currentTimeMillis()
+                    val textChanged = st.statusDetail != lastNotifText || st.isSessionActive != lastNotifSession
+                    if (textChanged && (now - lastNotifMs >= 350L || st.isSessionActive != lastNotifSession)) {
+                        lastNotifText = st.statusDetail
+                        lastNotifSession = st.isSessionActive
+                        lastNotifMs = now
+                        val nm = getSystemService(android.app.NotificationManager::class.java)
+                        runCatching {
+                            nm?.notify(NOTIFICATION_ID, buildNotification(st.statusDetail, st.isSessionActive))
+                        }
                     }
 
                     // Keep the interactive floating pill synced with live captions & Confirm/Cancel buttons

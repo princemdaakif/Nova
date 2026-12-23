@@ -9,6 +9,7 @@ import com.nova.aakif.data.repository.LanguagePackRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -125,10 +126,11 @@ class VoskWakeWordEngine(
         pauseTimeoutMs: Long = 1400L,
         shouldPause: () -> Boolean = { false },
         onWakeDetected: suspend (wakeAudioSamples: FloatArray, tailOnlyAudio: FloatArray, inlineCommand: String) -> Unit
-    ) = withContext(Dispatchers.IO) {
-        val model = ensureModelLoaded(variant) ?: return@withContext
+    ): Boolean = withContext(Dispatchers.IO) {
+        val model = ensureModelLoaded(variant) ?: return@withContext false
         val normalizedWake = wakePhrase.trim().lowercase().replace(Regex("\\s+"), " ")
-        if (normalizedWake.isEmpty()) return@withContext
+        if (normalizedWake.isEmpty()) return@withContext false
+        val wakeRegexes = ContinuousSessionHelper.buildWakeRegexes(normalizedWake)
 
         vadEngine.prepare(vadSensitivity, pauseTimeoutMs)
         vadEngine.reset()
@@ -138,7 +140,7 @@ class VoskWakeWordEngine(
             Recognizer(model, 16000.0f)
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
-            return@withContext
+            return@withContext false
         }
 
         val sampleRate = 16000
@@ -148,24 +150,9 @@ class VoskWakeWordEngine(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
 
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-        } catch (t: Throwable) {
+        val recorder = openAudioRecorder(sampleRate, minBuf * 2) ?: run {
             runCatching { recognizer.close() }
-            if (t is CancellationException) throw t
-            return@withContext
-        }
-
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { recorder.release() }
-            runCatching { recognizer.close() }
-            return@withContext
+            return@withContext false
         }
 
         val buffer = ShortArray(1536)
@@ -182,6 +169,9 @@ class VoskWakeWordEngine(
         val fullAudioBuf = ArrayList<Float>(sampleRate * 6)
         val tailOnlyBuf = ArrayList<Float>(sampleRate * 5)
         var lastSeenText = ""
+        var lastPartialParsed = ""
+        var consecutiveReadErrors = 0
+        var lastPartialCheckMs = 0L
 
         try {
             recorder.startRecording()
@@ -189,7 +179,13 @@ class VoskWakeWordEngine(
                 if (shouldPause()) break
 
                 val read = recorder.read(buffer, 0, buffer.size)
-                if (read <= 0) continue
+                if (read <= 0) {
+                    consecutiveReadErrors++
+                    if (consecutiveReadErrors >= 20) return@withContext false
+                    delay(25L)
+                    continue
+                }
+                consecutiveReadErrors = 0
 
                 val floats = FloatArray(read)
                 var sumSq = 0.0
@@ -219,45 +215,55 @@ class VoskWakeWordEngine(
                 }
 
                 val isFinal = recognizer.acceptWaveForm(buffer, read)
-                val jsonText = if (isFinal) recognizer.result else recognizer.partialResult
-                val key = if (isFinal) "text" else "partial"
-                val spoken = extractJsonField(jsonText, key)
+                val shouldCheckPartial = isFinal || speech || capturingTail || (now - lastPartialCheckMs >= 350L)
+                val spoken = if (shouldCheckPartial) {
+                    lastPartialCheckMs = now
+                    val jsonText = if (isFinal) recognizer.result else recognizer.partialResult
+                    val key = if (isFinal) "text" else "partial"
+                    extractJsonField(jsonText, key)
+                } else {
+                    ""
+                }
                 if (spoken.isNotBlank()) lastSeenText = spoken
 
                 if (!capturingTail) {
-                    val (matchedWake, _) = ContinuousSessionHelper.extractWakeAndCommand(spoken, normalizedWake)
-                    val containsWake = matchedWake || spoken.lowercase().contains(normalizedWake)
-                    if (containsWake && (now - lastTriggerMs > 1800L)) {
-                        capturingTail = true
-                        tailStartMs = now
-                        lastSpeechMs = now
-                        fullAudioBuf.clear()
-                        tailOnlyBuf.clear()
-                        val preClip = snapshotRing(ring, ringWriteIdx, ringFilled)
-                        preClip.forEach { fullAudioBuf.add(it) }
-                        // Keep last ~250ms lead-in so first syllable after wake word isn't clipped during Whisper re-transcription
-                        val leadIn = (sampleRate / 4).coerceAtMost(preClip.size)
-                        for (j in (preClip.size - leadIn) until preClip.size) {
-                            tailOnlyBuf.add(preClip[j])
-                        }
-                        if (isFinal) {
-                            val (_, inlineCmd) = ContinuousSessionHelper.extractWakeAndCommand(spoken, normalizedWake)
-                            val finalInline = if (matchedWake) inlineCmd else spoken.lowercase()
-                                .substringAfter(normalizedWake, "").trim()
-                            lastTriggerMs = now
-                            capturingTail = false
-                            val fullAudio = fullAudioBuf.toFloatArray()
-                            val tailAudio = tailOnlyBuf.toFloatArray()
+                    if (spoken.isNotBlank() && (isFinal || spoken != lastPartialParsed)) {
+                        lastPartialParsed = spoken
+                        val (matchedWake, inlineAfterWake) = ContinuousSessionHelper.findWakeInUtterance(
+                            spoken,
+                            normalizedWake,
+                            wakeRegexes
+                        )
+                        if (matchedWake && (now - lastTriggerMs > 1500L)) {
+                            capturingTail = true
+                            tailStartMs = now
+                            lastSpeechMs = now
                             fullAudioBuf.clear()
                             tailOnlyBuf.clear()
-                            runCatching { recorder.stop() }
-                            onWakeDetected(fullAudio, tailAudio, finalInline)
-                            runCatching { recognizer.finalResult }
-                            lastSeenText = ""
-                            vadEngine.reset()
-                            if (currentCoroutineContext().isActive && !shouldPause()) {
-                                val resumed = runCatching { recorder.startRecording() }.isSuccess
-                                if (!resumed) break
+                            val preClip = snapshotRing(ring, ringWriteIdx, ringFilled)
+                            for (sample in preClip) fullAudioBuf.add(sample)
+                            // Keep last ~250ms lead-in so first syllable after wake word isn't clipped during Whisper re-transcription
+                            val leadIn = (sampleRate / 4).coerceAtMost(preClip.size)
+                            for (j in (preClip.size - leadIn) until preClip.size) {
+                                tailOnlyBuf.add(preClip[j])
+                            }
+                            if (isFinal) {
+                                lastTriggerMs = now
+                                capturingTail = false
+                                val fullAudio = fullAudioBuf.toFloatArray()
+                                val tailAudio = tailOnlyBuf.toFloatArray()
+                                fullAudioBuf.clear()
+                                tailOnlyBuf.clear()
+                                lastSeenText = ""
+                                lastPartialParsed = ""
+                                runCatching { recorder.stop() }
+                                onWakeDetected(fullAudio, tailAudio, inlineAfterWake)
+                                runCatching { recognizer.reset() }
+                                vadEngine.reset()
+                                if (currentCoroutineContext().isActive && !shouldPause()) {
+                                    val resumed = runCatching { recorder.startRecording() }.isSuccess
+                                    if (!resumed) return@withContext false
+                                }
                             }
                         }
                     }
@@ -271,9 +277,11 @@ class VoskWakeWordEngine(
                         } else {
                             extractJsonField(recognizer.finalResult, "text").ifBlank { lastSeenText }
                         }
-                        val (matchedWake, inlineCmd) = ContinuousSessionHelper.extractWakeAndCommand(finalSpoken, normalizedWake)
-                        val finalInline = if (matchedWake) inlineCmd else finalSpoken.lowercase()
-                            .substringAfter(normalizedWake, "").trim()
+                        val (_, finalInline) = ContinuousSessionHelper.findWakeInUtterance(
+                            finalSpoken,
+                            normalizedWake,
+                            wakeRegexes
+                        )
                         lastTriggerMs = now
                         capturingTail = false
                         val fullAudio = fullAudioBuf.toFloatArray()
@@ -281,23 +289,51 @@ class VoskWakeWordEngine(
                         fullAudioBuf.clear()
                         tailOnlyBuf.clear()
                         lastSeenText = ""
+                        lastPartialParsed = ""
                         runCatching { recorder.stop() }
                         onWakeDetected(fullAudio, tailAudio, finalInline)
+                        runCatching { recognizer.reset() }
                         vadEngine.reset()
                         if (currentCoroutineContext().isActive && !shouldPause()) {
                             val resumed = runCatching { recorder.startRecording() }.isSuccess
-                            if (!resumed) break
+                            if (!resumed) return@withContext false
                         }
                     }
                 }
             }
+            true
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
+            false
         } finally {
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
             runCatching { recognizer.close() }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openAudioRecorder(sampleRate: Int, bufferSize: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            val rec = runCatching {
+                AudioRecord(
+                    source,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            }.getOrNull() ?: continue
+            if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                return rec
+            }
+            runCatching { rec.release() }
+        }
+        return null
     }
 
     @SuppressLint("MissingPermission")
@@ -327,21 +363,7 @@ class VoskWakeWordEngine(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
 
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-        } catch (t: Throwable) {
-            runCatching { recognizer.close() }
-            if (t is CancellationException) throw t
-            return@withContext Result.failure(t)
-        }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { recorder.release() }
+        val recorder = openAudioRecorder(sampleRate, minBuf * 2) ?: run {
             runCatching { recognizer.close() }
             return@withContext Result.failure(IllegalStateException("Microphone unavailable"))
         }
@@ -352,6 +374,7 @@ class VoskWakeWordEngine(
         var lastSpeechMs = startMs
         var heardSpeech = false
         var ambientRms = 0.008f
+        var readErrors = 0
 
         try {
             recorder.startRecording()
@@ -360,7 +383,13 @@ class VoskWakeWordEngine(
                 if (now - startMs > maxDurationMs) break
 
                 val read = recorder.read(buffer, 0, buffer.size)
-                if (read <= 0) continue
+                if (read <= 0) {
+                    readErrors++
+                    if (readErrors >= 20) break
+                    delay(25L)
+                    continue
+                }
+                readErrors = 0
 
                 val chunk = FloatArray(read)
                 var sumSq = 0.0

@@ -180,7 +180,7 @@ object PermissionsHelper {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    private fun isDefaultAssistant(context: Context): Boolean {
+    fun isDefaultAssistant(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val rm = context.getSystemService(RoleManager::class.java)
             if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) &&
@@ -189,8 +189,37 @@ object PermissionsHelper {
                 return true
             }
         }
-        val current = Settings.Secure.getString(context.contentResolver, "assistant").orEmpty()
-        return current.contains(context.packageName, ignoreCase = true)
+        val assistant = Settings.Secure.getString(context.contentResolver, "assistant").orEmpty()
+        if (assistant.contains(context.packageName, ignoreCase = true)) {
+            return true
+        }
+        val voiceInteraction = Settings.Secure.getString(context.contentResolver, "voice_interaction_service").orEmpty()
+        return voiceInteraction.contains(context.packageName, ignoreCase = true)
+    }
+
+    private fun resolveDefaultAssistantSettingsIntent(context: Context): Intent {
+        val pm = context.packageManager
+        val candidates = listOf(
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        return candidates.firstOrNull { it.resolveActivity(pm) != null }
+            ?: Intent(Settings.ACTION_SETTINGS)
+    }
+
+    fun openDefaultAssistantSettings(context: Context) {
+        val intent = resolveDefaultAssistantSettingsIntent(context)
+        if (context !is android.app.Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            val fallback = Intent(Settings.ACTION_SETTINGS)
+            if (context !is android.app.Activity) fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(fallback) }
+        }
     }
 
     @SuppressLint("BatteryLife")
@@ -205,7 +234,7 @@ object PermissionsHelper {
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 Uri.parse("package:${context.packageName}")
             )
-            NovaPermissionId.DEFAULT_ASSISTANT -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+            NovaPermissionId.DEFAULT_ASSISTANT -> resolveDefaultAssistantSettingsIntent(context)
             NovaPermissionId.WRITE_SETTINGS -> Intent(
                 Settings.ACTION_MANAGE_WRITE_SETTINGS,
                 Uri.parse("package:${context.packageName}")

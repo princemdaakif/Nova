@@ -125,21 +125,28 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
     private val _commandPreview = MutableStateFlow<CommandPreviewResult?>(null)
     val commandPreview: StateFlow<CommandPreviewResult?> = _commandPreview.asStateFlow()
 
+    private var lastDiskRefreshMs: Long = 0L
+    private var userManuallyStoppedWake: Boolean = false
+
     init {
-        refreshEnvironment()
+        refreshEnvironment(forceDiskScan = true)
     }
 
-    fun refreshEnvironment() {
+    fun refreshEnvironment(forceDiskScan: Boolean = false) {
         viewModelScope.launch {
             _permissions.value = PermissionsHelper.collectStates(app)
-            _freeStorageBytes.value = withContext(Dispatchers.IO) {
-                app.languagePackRepository.availableInternalBytes()
+            val now = System.currentTimeMillis()
+            if (forceDiskScan || (now - lastDiskRefreshMs) > 5_000L) {
+                lastDiskRefreshMs = now
+                _freeStorageBytes.value = withContext(Dispatchers.IO) {
+                    app.languagePackRepository.availableInternalBytes()
+                }
+                withContext(Dispatchers.IO) {
+                    app.languagePackRepository.refreshAllStatuses()
+                }
+                val current = settings.value
+                checkWakeWordVocabulary(current.wakeWord, current.voskVariant)
             }
-            withContext(Dispatchers.IO) {
-                app.languagePackRepository.refreshAllStatuses()
-            }
-            val current = settings.value
-            checkWakeWordVocabulary(current.wakeWord, current.voskVariant)
         }
     }
 
@@ -167,17 +174,35 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleWakeService() {
         if (voiceState.value.isServiceRunning) {
+            userManuallyStoppedWake = true
             NovaVoiceService.stop(app)
         } else {
-            if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                _uiMessage.value = "Grant Microphone permission in Setup before starting wake listening."
-                return
-            }
-            runCatching { NovaVoiceService.start(app) }
-                .onFailure { _uiMessage.value = "Could not start background listening: ${it.message}" }
+            userManuallyStoppedWake = false
+            ensureWakeServiceStarted(showMissingMicError = true, ignoreManualStop = true)
         }
+    }
+
+    /**
+     * Starts the offline wake-word foreground service if Microphone permission is granted
+     * and it is not already running. Never toggles an active listener OFF.
+     */
+    fun ensureWakeServiceStarted(showMissingMicError: Boolean = false, ignoreManualStop: Boolean = false) {
+        if (voiceState.value.isServiceRunning) return
+        if (!ignoreManualStop && (userManuallyStoppedWake || !settings.value.startOnBoot)) return
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            if (showMissingMicError) {
+                _uiMessage.value = "Grant Microphone permission in Setup before starting wake listening."
+            }
+            return
+        }
+        runCatching { NovaVoiceService.start(app) }
+            .onFailure {
+                if (showMissingMicError) {
+                    _uiMessage.value = "Could not start background listening: ${it.message}"
+                }
+            }
     }
 
     fun runTypedCommand(commandText: String) {

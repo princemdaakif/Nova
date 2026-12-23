@@ -60,7 +60,7 @@ class NovaVoiceSession(private val ctx: Context) : VoiceInteractionSession(ctx) 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         val intent = Intent(ctx, MainActivity::class.java).apply {
-            action = MainActivity.ACTION_START_LISTENING
+            action = Intent.ACTION_ASSIST
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { ctx.startActivity(intent) }

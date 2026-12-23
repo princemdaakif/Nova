@@ -74,4 +74,28 @@ class ContinuousSessionTest {
         assertTrue(ContinuousSessionHelper.isCallAudioMode(2))  // MODE_IN_CALL
         assertTrue(ContinuousSessionHelper.isCallAudioMode(3))  // MODE_IN_COMMUNICATION
     }
+
+    @Test
+    fun findWakeInUtteranceMatchesMidSentenceAndVariants() {
+        val regexes = ContinuousSessionHelper.buildWakeRegexes("Hey Nova")
+
+        val (m1, cmd1) = ContinuousSessionHelper.findWakeInUtterance("uh hey nova open whatsapp", "Hey Nova", regexes)
+        assertTrue(m1)
+        assertEquals("open whatsapp", cmd1)
+
+        val (m2, cmd2) = ContinuousSessionHelper.findWakeInUtterance("nova", "Hey Nova", regexes)
+        assertTrue(m2)
+        assertEquals("", cmd2)
+
+        val (m3, cmd3) = ContinuousSessionHelper.findWakeInUtterance("hey noah whatsapp kholo", "Hey Nova", regexes)
+        assertTrue(m3)
+        assertEquals("whatsapp kholo", cmd3)
+
+        val (m4, cmd4) = ContinuousSessionHelper.findWakeInUtterance("okay nova, scroll down", "Hey Nova", regexes)
+        assertTrue(m4)
+        assertEquals("scroll down", cmd4)
+
+        val (m5, _) = ContinuousSessionHelper.findWakeInUtterance("this innovation is cool", "Hey Nova", regexes)
+        assertFalse(m5)
+    }
 }

@@ -48,8 +48,44 @@ object ContinuousSessionHelper {
     }
 
     /**
+     * Flexible wake-word matcher for live Vosk partials/finals: matches the configured wake
+     * phrase (or common phonetic Vosk variants for "Nova") even if preceded by noise words
+     * like "uh hey nova" or "okay nova".
+     */
+    fun findWakeInUtterance(
+        rawUtterance: String,
+        configuredWakePhrase: String,
+        precompiledRegexes: List<Regex>? = null
+    ): Pair<Boolean, String> {
+        val trimmed = rawUtterance.trim()
+        if (trimmed.isEmpty()) return false to ""
+
+        val regexes = precompiledRegexes ?: buildWakeRegexes(configuredWakePhrase)
+        for (regex in regexes) {
+            val match = regex.find(trimmed)
+            if (match != null) {
+                val remainder = trimmed.substring(match.range.last + 1)
+                    .trim()
+                    .trimStart(',', '.', ':', ';', '-', '—', '!')
+                    .trim()
+                return true to remainder
+            }
+        }
+        return false to ""
+    }
+
+    /**
+     * Precompiles word-boundary wake regexes once outside the audio loop to avoid per-frame allocations.
+     */
+    fun buildWakeRegexes(configuredWakePhrase: String): List<Regex> {
+        return buildWakeCandidates(configuredWakePhrase).map { wake ->
+            Regex("(?:^|[\\s,.:;!?\\-—]+)${Regex.escape(wake)}(?:[\\s,.:;!?\\-—]+|$)", RegexOption.IGNORE_CASE)
+        }
+    }
+
+    /**
      * Returns wake phrase variants sorted longest-first, e.g. for "Hey Nova":
-     * ["hey nova", "nova", "ओके नोवा", "नोवा", "نووا"].
+     * ["hey nova", "ok nova", "hi nova", "he nova", "nova", "noah", "novah", "nowa", "ओके नोवा", "नोवा", "نووا"].
      */
     fun buildWakeCandidates(configuredWakePhrase: String): List<String> {
         val clean = configuredWakePhrase.trim().lowercase().replace(Regex("\\s+"), " ")
@@ -63,7 +99,15 @@ object ContinuousSessionHelper {
         if (clean.contains("nova")) {
             list.add("hey nova")
             list.add("ok nova")
+            list.add("okay nova")
+            list.add("hi nova")
+            list.add("he nova")
+            list.add("hey noah")
             list.add("nova")
+            list.add("novah")
+            list.add("nowa")
+            list.add("noah")
+            list.add("no va")
             list.add("नोवा")
             list.add("نووا")
         }

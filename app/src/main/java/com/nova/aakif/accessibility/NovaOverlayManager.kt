@@ -27,6 +27,11 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
     private var captionView: TextView? = null
     private var confirmRowView: LinearLayout? = null
     private var confirmLabelView: TextView? = null
+    private var lastPillText: String = ""
+    private var lastPillBgColor: Int = 0
+    private var lastPillStrokeColor: Int = 0
+    private var lastCaptionText: String = ""
+    private var lastConfirmText: String = ""
     private val hideBannerRunnable = Runnable { clearBannerInternal() }
 
     private fun overlayWindowType(): Int {
@@ -318,39 +323,52 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                 }
             }
 
-            micPillView?.apply {
-                text = displayText
-                background = GradientDrawable().apply {
+            if (lastPillText != displayText) {
+                micPillView?.text = displayText
+                lastPillText = displayText
+            }
+            if (lastPillBgColor != bgColor || lastPillStrokeColor != strokeColor) {
+                micPillView?.background = GradientDrawable().apply {
                     cornerRadius = 999 * density
                     setColor(bgColor)
                     setStroke((1.2f * density).toInt(), strokeColor)
                 }
-                setOnClickListener { onPillTap?.invoke() }
+                lastPillBgColor = bgColor
+                lastPillStrokeColor = strokeColor
             }
+            micPillView?.setOnClickListener { onPillTap?.invoke() }
 
-            captionView?.apply {
-                if (partialCaption.isNotBlank()) {
-                    text = "\"$partialCaption\""
-                    visibility = View.VISIBLE
-                } else {
-                    visibility = View.GONE
+            if (lastCaptionText != partialCaption) {
+                lastCaptionText = partialCaption
+                captionView?.apply {
+                    if (partialCaption.isNotBlank()) {
+                        text = "\"$partialCaption\""
+                        visibility = View.VISIBLE
+                    } else {
+                        visibility = View.GONE
+                    }
                 }
             }
 
-            confirmRowView?.apply {
-                if (!confirmPrompt.isNullOrBlank()) {
-                    confirmLabelView?.text = confirmPrompt
-                    findViewWithTag<TextView>("overlay_confirm_btn")?.setOnClickListener { onConfirmTap?.invoke() }
-                    findViewWithTag<TextView>("overlay_cancel_btn")?.setOnClickListener { onCancelTap?.invoke() }
-                    visibility = View.VISIBLE
-                } else {
-                    visibility = View.GONE
+            val normConfirm = confirmPrompt.orEmpty()
+            if (lastConfirmText != normConfirm) {
+                lastConfirmText = normConfirm
+                confirmRowView?.apply {
+                    if (normConfirm.isNotBlank()) {
+                        confirmLabelView?.text = normConfirm
+                        findViewWithTag<TextView>("overlay_confirm_btn")?.setOnClickListener { onConfirmTap?.invoke() }
+                        findViewWithTag<TextView>("overlay_cancel_btn")?.setOnClickListener { onCancelTap?.invoke() }
+                        visibility = View.VISIBLE
+                    } else {
+                        visibility = View.GONE
+                    }
                 }
             }
         }
     }
 
     fun hideMicIndicator() {
+        if (micContainerView == null) return
         mainHandler.post { clearMicIndicatorInternal() }
     }
 
@@ -378,6 +396,11 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
         captionView = null
         confirmRowView = null
         confirmLabelView = null
+        lastPillText = ""
+        lastPillBgColor = 0
+        lastPillStrokeColor = 0
+        lastCaptionText = ""
+        lastConfirmText = ""
         if (view != null) {
             runCatching { windowManager?.removeView(view) }
         }

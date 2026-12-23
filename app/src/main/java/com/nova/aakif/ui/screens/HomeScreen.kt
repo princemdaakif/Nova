@@ -627,17 +627,7 @@ private fun MicHeroCard(
 ) {
     val isCapturing = voiceState.engineState == VoiceEngineState.CAPTURING_COMMAND ||
         voiceState.engineState == VoiceEngineState.PROCESSING
-
-    val pulseTransition = rememberInfiniteTransition(label = "micPulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (isCapturing) 1.12f else 1.03f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isCapturing) 650 else 1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseScale"
-    )
+    val showPulse = isCapturing || voiceState.isServiceRunning
 
     Card(
         colors = CardDefaults.cardColors(
@@ -657,7 +647,17 @@ private fun MicHeroCard(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(136.dp)
             ) {
-                if (isCapturing || voiceState.isServiceRunning) {
+                if (showPulse) {
+                    val pulseTransition = rememberInfiniteTransition(label = "micPulse")
+                    val pulseScale by pulseTransition.animateFloat(
+                        initialValue = 1f,
+                        targetValue = if (isCapturing) 1.12f else 1.03f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = if (isCapturing) 650 else 1600, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "pulseScale"
+                    )
                     Box(
                         modifier = Modifier
                             .size(124.dp)

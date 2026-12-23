@@ -2,6 +2,7 @@ package com.nova.aakif.ui.screens
 
 import android.app.role.RoleManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -72,6 +73,14 @@ fun PermissionsScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { _ ->
         onRefreshPermissions()
+        if (!PermissionsHelper.isDefaultAssistant(context)) {
+            Toast.makeText(
+                context,
+                "Select Nova as your Digital assistant app",
+                Toast.LENGTH_LONG
+            ).show()
+            PermissionsHelper.openDefaultAssistantSettings(context)
+        }
     }
 
     val grantedCount = permissions.count { it.granted }

@@ -23,6 +23,8 @@ class SileroVadEngine(private val packRepository: LanguagePackRepository) {
     @Volatile
     private var configuredPauseSec: Float = -1f
 
+    private var scratchWindow: FloatArray = FloatArray(512)
+
     @Synchronized
     fun prepare(sensitivity: Float, pauseTimeoutMs: Long): Boolean {
         val modelFile = packRepository.getValidSileroVadFile() ?: return false
@@ -77,11 +79,14 @@ class SileroVadEngine(private val packRepository: LanguagePackRepository) {
         if (activeVad != null) {
             return runCatching {
                 val windowSize = activeVad.config.sileroVadModelConfig.windowSize.coerceAtLeast(256)
+                if (scratchWindow.size != windowSize) {
+                    scratchWindow = FloatArray(windowSize)
+                }
                 var speechFound = false
                 var offset = 0
                 while (offset + windowSize <= floatChunk.size) {
-                    val window = floatChunk.copyOfRange(offset, offset + windowSize)
-                    activeVad.acceptWaveform(window)
+                    System.arraycopy(floatChunk, offset, scratchWindow, 0, windowSize)
+                    activeVad.acceptWaveform(scratchWindow)
                     if (activeVad.isSpeechDetected()) {
                         speechFound = true
                     }

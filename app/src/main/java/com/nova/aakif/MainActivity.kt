@@ -32,14 +32,16 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshEnvironment()
+        viewModel.ensureWakeServiceStarted(showMissingMicError = false, ignoreManualStop = false)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
         when (intent?.action) {
             ACTION_START_LISTENING -> {
-                viewModel.toggleWakeService()
+                viewModel.ensureWakeServiceStarted(showMissingMicError = true, ignoreManualStop = true)
             }
             Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND -> {
+                viewModel.ensureWakeServiceStarted(showMissingMicError = false, ignoreManualStop = true)
                 if (viewModel.voiceState.value.isServiceRunning) {
                     runCatching { NovaVoiceService.listenNow(this) }
                 } else {

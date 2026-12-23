@@ -121,6 +121,9 @@
             <intent-filter>
                 <action android:name="android.speech.RecognitionService" />
             </intent-filter>
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/nova_recognition_service" />
         </service>
 
         <receiver
