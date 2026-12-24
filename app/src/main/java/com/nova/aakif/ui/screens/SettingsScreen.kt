@@ -16,10 +16,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
@@ -103,8 +107,22 @@ fun SettingsScreen(
     onCheckUpdatesNow: () -> Unit,
     onOpenCommandJsonEditor: (String) -> Unit,
     onOpenSetupChecklist: () -> Unit,
+    onSpeechRateChanged: (Float) -> Unit = {},
+    onSpeechPitchChanged: (Float) -> Unit = {},
+    onToggleHaptics: (Boolean) -> Unit = {},
+    onToggleAudioChimes: (Boolean) -> Unit = {},
+    onToggleVerboseAnnouncements: (Boolean) -> Unit = {},
+    onToggleLargeTouchControls: (Boolean) -> Unit = {},
+    onToggleScreenReaderHelpers: (Boolean) -> Unit = {},
+    onTestVoiceFeedback: () -> Unit = {},
+    onStopSpeaking: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val talkBackActive = remember(context) {
+        val am = context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        am?.isTouchExplorationEnabled == true
+    }
     var wakeDraft by remember(settings.wakeWord) { mutableStateOf(settings.wakeWord) }
     var uiLangMenuExpanded by remember { mutableStateOf(false) }
 
@@ -490,7 +508,11 @@ fun SettingsScreen(
                     }
 
                     Text(strings.themeLabel, style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         FilterChip(
                             selected = settings.themeMode == ThemeMode.SYSTEM,
                             onClick = { onSelectThemeMode(ThemeMode.SYSTEM) },
@@ -511,6 +533,164 @@ fun SettingsScreen(
                             leadingIcon = { Icon(Icons.Filled.DarkMode, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             label = { Text("Dark") },
                             modifier = Modifier.testTag("theme_dark")
+                        )
+                        FilterChip(
+                            selected = settings.themeMode == ThemeMode.HIGH_CONTRAST_DARK,
+                            onClick = { onSelectThemeMode(ThemeMode.HIGH_CONTRAST_DARK) },
+                            leadingIcon = { Icon(Icons.Filled.Contrast, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("High Contrast Dark") },
+                            modifier = Modifier.testTag("theme_hc_dark")
+                        )
+                        FilterChip(
+                            selected = settings.themeMode == ThemeMode.HIGH_CONTRAST_LIGHT,
+                            onClick = { onSelectThemeMode(ThemeMode.HIGH_CONTRAST_LIGHT) },
+                            leadingIcon = { Icon(Icons.Filled.Contrast, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("High Contrast Light") },
+                            modifier = Modifier.testTag("theme_hc_light")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Accessibility & Voice Feedback Controls tailored for disabled users
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("accessibility_settings_card")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.AccessibilityNew, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Accessibility & Voice Feedback", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            text = if (talkBackActive) "TalkBack ON" else "TalkBack OFF",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (talkBackActive) NovaSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Column {
+                        Text(
+                            text = "Voice Speed: ${String.format(java.util.Locale.US, "%.2fx", settings.speechRate)}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = settings.speechRate,
+                            onValueChange = onSpeechRateChanged,
+                            valueRange = 0.6f..1.6f,
+                            modifier = Modifier.testTag("slider_speech_rate")
+                        )
+                    }
+
+                    Column {
+                        Text(
+                            text = "Voice Pitch: ${String.format(java.util.Locale.US, "%.2fx", settings.speechPitch)}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = settings.speechPitch,
+                            onValueChange = onSpeechPitchChanged,
+                            valueRange = 0.7f..1.4f,
+                            modifier = Modifier.testTag("slider_speech_pitch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onTestVoiceFeedback,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("test_voice_feedback_button")
+                        ) {
+                            Text("Test Voice")
+                        }
+                        OutlinedButton(
+                            onClick = onStopSpeaking,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("stop_voice_feedback_button")
+                        ) {
+                            Text("Stop Voice")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Vibration cues (wake, confirm, error)", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = settings.hapticFeedbackEnabled,
+                            onCheckedChange = onToggleHaptics,
+                            modifier = Modifier.testTag("switch_haptics")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Audio wake chimes", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = settings.audioChimesEnabled,
+                            onCheckedChange = onToggleAudioChimes,
+                            modifier = Modifier.testTag("switch_audio_chimes")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Detailed spoken confirmations", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = settings.verboseAnnouncements,
+                            onCheckedChange = onToggleVerboseAnnouncements,
+                            modifier = Modifier.testTag("switch_verbose_announcements")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Larger touch controls (motor assist)", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = settings.largeTouchControls,
+                            onCheckedChange = onToggleLargeTouchControls,
+                            modifier = Modifier.testTag("switch_large_touch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Screen reader quick bar on Home", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = settings.screenReaderHelpersEnabled,
+                            onCheckedChange = onToggleScreenReaderHelpers,
+                            modifier = Modifier.testTag("switch_screen_reader_helpers")
                         )
                     }
                 }

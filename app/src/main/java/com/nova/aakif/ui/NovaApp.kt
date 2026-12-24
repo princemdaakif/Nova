@@ -48,6 +48,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.nova.aakif.BuildConfig
 import com.nova.aakif.data.model.LanguageCatalog
+import com.nova.aakif.ui.components.OfflineVoiceVisualizer
 import com.nova.aakif.ui.components.SiriWakeOverlay
 import com.nova.aakif.ui.i18n.UiStringCatalog
 import com.nova.aakif.ui.screens.CommandJsonEditorScreen
@@ -127,6 +128,30 @@ private fun SiriWakeOverlayHost(
 }
 
 @Composable
+private fun DashboardVisualizerHost(
+    viewModel: NovaViewModel,
+    voskReady: Boolean,
+    sherpaReadyLabel: String
+) {
+    val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+    val isActive = (voiceState.engineState == com.nova.aakif.voice.VoiceEngineState.CAPTURING_COMMAND ||
+        voiceState.engineState == com.nova.aakif.voice.VoiceEngineState.PROCESSING) && !voiceState.isMicMuted
+    val micLevel = if (isActive) {
+        viewModel.micLevel.collectAsStateWithLifecycle().value
+    } else {
+        0f
+    }
+    OfflineVoiceVisualizer(
+        engineState = voiceState.engineState,
+        isServiceRunning = voiceState.isServiceRunning,
+        isMicMuted = voiceState.isMicMuted,
+        voskReady = voskReady,
+        sherpaReadyLabel = sherpaReadyLabel,
+        micLevelProvider = { micLevel }
+    )
+}
+
+@Composable
 fun NovaApp(viewModel: NovaViewModel) {
     // Only collect settings at the root so high-frequency flows (audio levels, partials, downloads)
     // never force the Scaffold, NavigationBar, or sibling screens to recompose.
@@ -167,7 +192,10 @@ fun NovaApp(viewModel: NovaViewModel) {
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
-        NovaTheme(themeMode = settings.themeMode) {
+        NovaTheme(
+            themeMode = settings.themeMode,
+            largeTouchControls = settings.largeTouchControls
+        ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isSecondaryScreen = currentRoute in secondaryRoutes
                 val useRail = maxWidth >= 600.dp && !isSecondaryScreen
@@ -303,7 +331,34 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         onDismissTtsMissing = { viewModel.dismissMissingTts() },
                                         onDeleteHistoryItem = { viewModel.deleteHistoryItem(it) },
                                         onEditHistoryItem = { orig, corr -> viewModel.teachCorrectionFromHistory(orig, corr) },
-                                        onClearHistory = { viewModel.clearHistory() }
+                                        onClearHistory = { viewModel.clearHistory() },
+                                        onDownloadSherpaLanguage = { viewModel.downloadSherpaPack(it) },
+                                        onReadScreenAloud = { viewModel.readScreenAloud() },
+                                        onRepeatLastReply = { viewModel.repeatLastReply() },
+                                        onStopSpeaking = { viewModel.stopSpeaking() },
+                                        onShowItemNumbers = { viewModel.showItemNumbersOnScreen() },
+                                        visualizerContent = {
+                                            val voskReady = voskStatuses.values.any {
+                                                it is com.nova.aakif.data.model.PackStatus.Installed && it.verified
+                                            }
+                                            val mixedReady = viewModel.mixedStatuses.collectAsStateWithLifecycle().value.values.any {
+                                                it is com.nova.aakif.data.model.PackStatus.Installed && it.verified
+                                            }
+                                            val sherpaCount = packStatuses.values.count {
+                                                it is com.nova.aakif.data.model.PackStatus.Installed && it.verified
+                                            }
+                                            val sherpaLabel = when {
+                                                mixedReady && sherpaCount > 0 -> "Mixed + $sherpaCount packs"
+                                                mixedReady -> "Mixed Ready"
+                                                sherpaCount > 0 -> "$sherpaCount lang${if (sherpaCount == 1) "" else "s"} ready"
+                                                else -> "Download packs"
+                                            }
+                                            DashboardVisualizerHost(
+                                                viewModel = viewModel,
+                                                voskReady = voskReady,
+                                                sherpaReadyLabel = sherpaLabel
+                                            )
+                                        }
                                     )
                                 }
 
@@ -405,7 +460,16 @@ fun NovaApp(viewModel: NovaViewModel) {
                                             jsonEditorLanguage = code
                                             navController.navigate(NovaRoutes.JSON_EDITOR)
                                         },
-                                        onOpenSetupChecklist = { navigateToTab(NovaRoutes.SETUP) }
+                                        onOpenSetupChecklist = { navigateToTab(NovaRoutes.SETUP) },
+                                        onSpeechRateChanged = { viewModel.setSpeechRate(it) },
+                                        onSpeechPitchChanged = { viewModel.setSpeechPitch(it) },
+                                        onToggleHaptics = { viewModel.setHapticFeedbackEnabled(it) },
+                                        onToggleAudioChimes = { viewModel.setAudioChimesEnabled(it) },
+                                        onToggleVerboseAnnouncements = { viewModel.setVerboseAnnouncements(it) },
+                                        onToggleLargeTouchControls = { viewModel.setLargeTouchControls(it) },
+                                        onToggleScreenReaderHelpers = { viewModel.setScreenReaderHelpersEnabled(it) },
+                                        onTestVoiceFeedback = { viewModel.testVoiceFeedback() },
+                                        onStopSpeaking = { viewModel.stopSpeaking() }
                                     )
                                 }
 

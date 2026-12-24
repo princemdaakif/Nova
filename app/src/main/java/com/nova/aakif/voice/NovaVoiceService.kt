@@ -627,10 +627,13 @@ class NovaVoiceService : Service() {
     }
 
     private fun playWakeChime() {
-        runCatching {
-            val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 38)
-            tg.startTone(ToneGenerator.TONE_PROP_BEEP, 70)
-            serviceScope.launch {
+        serviceScope.launch {
+            val prefs = app.preferences.current()
+            NovaHaptics.play(this@NovaVoiceService, NovaHapticCue.WAKE, prefs.hapticFeedbackEnabled)
+            if (!prefs.audioChimesEnabled) return@launch
+            runCatching {
+                val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 38)
+                tg.startTone(ToneGenerator.TONE_PROP_BEEP, 70)
                 delay(140L)
                 runCatching { tg.release() }
             }

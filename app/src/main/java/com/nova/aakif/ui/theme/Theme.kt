@@ -7,8 +7,13 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.unit.dp
 import com.nova.aakif.data.local.ThemeMode
+
+val LocalHighContrast = compositionLocalOf { false }
+val LocalLargeTouchControls = compositionLocalOf { false }
 
 private val LightColors = lightColorScheme(
     primary = NovaPrimaryLight,
@@ -56,6 +61,54 @@ private val DarkColors = darkColorScheme(
     error = NovaErrorDark
 )
 
+private val HighContrastDarkColors = darkColorScheme(
+    primary = NovaPrimaryHCDark,
+    onPrimary = NovaOnPrimaryHCDark,
+    primaryContainer = NovaPrimaryContainerHCDark,
+    onPrimaryContainer = NovaOnPrimaryContainerHCDark,
+    secondary = NovaSecondaryHCDark,
+    onSecondary = NovaOnSecondaryHCDark,
+    secondaryContainer = NovaSecondaryContainerHCDark,
+    onSecondaryContainer = NovaOnSecondaryContainerHCDark,
+    tertiary = NovaTertiaryHCDark,
+    onTertiary = NovaOnTertiaryHCDark,
+    tertiaryContainer = NovaTertiaryContainerHCDark,
+    onTertiaryContainer = NovaOnTertiaryContainerHCDark,
+    background = NovaBackgroundHCDark,
+    onBackground = NovaOnBackgroundHCDark,
+    surface = NovaSurfaceHCDark,
+    onSurface = NovaOnSurfaceHCDark,
+    surfaceVariant = NovaSurfaceVariantHCDark,
+    onSurfaceVariant = NovaOnSurfaceVariantHCDark,
+    outline = NovaOutlineHCDark,
+    outlineVariant = NovaOutlineHCDark,
+    error = NovaErrorHCDark
+)
+
+private val HighContrastLightColors = lightColorScheme(
+    primary = NovaPrimaryHCLight,
+    onPrimary = NovaOnPrimaryHCLight,
+    primaryContainer = NovaPrimaryContainerHCLight,
+    onPrimaryContainer = NovaOnPrimaryContainerHCLight,
+    secondary = NovaSecondaryHCLight,
+    onSecondary = NovaOnSecondaryHCLight,
+    secondaryContainer = NovaSecondaryContainerHCLight,
+    onSecondaryContainer = NovaOnSecondaryContainerHCLight,
+    tertiary = NovaTertiaryHCLight,
+    onTertiary = NovaOnTertiaryHCLight,
+    tertiaryContainer = NovaTertiaryContainerHCLight,
+    onTertiaryContainer = NovaOnTertiaryContainerHCLight,
+    background = NovaBackgroundHCLight,
+    onBackground = NovaOnBackgroundHCLight,
+    surface = NovaSurfaceHCLight,
+    onSurface = NovaOnSurfaceHCLight,
+    surfaceVariant = NovaSurfaceVariantHCLight,
+    onSurfaceVariant = NovaOnSurfaceVariantHCLight,
+    outline = NovaOutlineHCLight,
+    outlineVariant = NovaOutlineHCLight,
+    error = NovaErrorHCLight
+)
+
 val NovaShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
@@ -66,17 +119,27 @@ val NovaShapes = Shapes(
 @Composable
 fun NovaTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    largeTouchControls: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val useDark = when (themeMode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
+    val isHighContrast = themeMode == ThemeMode.HIGH_CONTRAST_DARK || themeMode == ThemeMode.HIGH_CONTRAST_LIGHT
+    val colorScheme = when (themeMode) {
+        ThemeMode.SYSTEM -> if (isSystemInDarkTheme()) DarkColors else LightColors
+        ThemeMode.LIGHT -> LightColors
+        ThemeMode.DARK -> DarkColors
+        ThemeMode.HIGH_CONTRAST_DARK -> HighContrastDarkColors
+        ThemeMode.HIGH_CONTRAST_LIGHT -> HighContrastLightColors
     }
-    MaterialTheme(
-        colorScheme = if (useDark) DarkColors else LightColors,
-        typography = NovaTypography,
-        shapes = NovaShapes,
-        content = content
-    )
+    CompositionLocalProvider(
+        LocalHighContrast provides isHighContrast,
+        LocalLargeTouchControls provides largeTouchControls
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = NovaTypography,
+            shapes = NovaShapes,
+            content = content
+        )
+    }
 }
+

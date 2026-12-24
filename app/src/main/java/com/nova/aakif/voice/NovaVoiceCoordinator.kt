@@ -169,6 +169,52 @@ class NovaVoiceCoordinator(
         return next
     }
 
+    private suspend fun speakWithPrefs(text: String, localeTag: String, speakEnabled: Boolean) {
+        val s = preferences.current()
+        ttsManager.speakOfflineOrFallback(
+            text = text,
+            localeTag = localeTag,
+            speakEnabled = speakEnabled,
+            speechRate = s.speechRate,
+            speechPitch = s.speechPitch
+        )
+    }
+
+    suspend fun readActiveScreenAloud() {
+        val s = preferences.current()
+        val lang = LanguageCatalog.byCode(s.activeSpeechLanguage)
+        val acc = NovaAccessibilityService.instance
+        if (acc == null) {
+            val msg = "Enable Nova Accessibility in Setup to read screens aloud."
+            _state.value = _state.value.copy(statusDetail = msg, lastResponse = msg)
+            speakWithPrefs(msg, lang.localeTag, s.speakResponses)
+            NovaHaptics.play(context, NovaHapticCue.ERROR, s.hapticFeedbackEnabled)
+            return
+        }
+        val res = acc.readScreenSummary()
+        _state.value = _state.value.copy(statusDetail = res.message, lastResponse = res.message)
+        speakWithPrefs(res.message, lang.localeTag, true)
+        NovaHaptics.play(
+            context,
+            if (res.success) NovaHapticCue.CONFIRM else NovaHapticCue.ERROR,
+            s.hapticFeedbackEnabled
+        )
+    }
+
+    suspend fun repeatLastReply() {
+        val s = preferences.current()
+        val spoke = ttsManager.repeatLast(s.speechRate, s.speechPitch)
+        if (!spoke) {
+            val fallback = _state.value.lastResponse.ifBlank { "No recent response to repeat." }
+            val lang = LanguageCatalog.byCode(s.activeSpeechLanguage)
+            speakWithPrefs(fallback, lang.localeTag, true)
+        }
+    }
+
+    fun stopSpeaking() {
+        ttsManager.stopSpeaking()
+    }
+
     fun updateStatus(engineState: VoiceEngineState, detail: String, partial: String = "") {
         _state.value = _state.value.copy(
             engineState = engineState,
@@ -238,7 +284,13 @@ class NovaVoiceCoordinator(
                     lastVoiceBadge = "Unsure (${(res.score * 100).toInt()}%)"
                 )
                 val lang = LanguageCatalog.byCode(settings.activeSpeechLanguage)
-                ttsManager.speakOfflineOrFallback(msg, lang.localeTag, settings.speakResponses)
+                ttsManager.speakOfflineOrFallback(
+                    msg,
+                    lang.localeTag,
+                    settings.speakResponses,
+                    settings.speechRate,
+                    settings.speechPitch
+                )
                 false
             }
             VoiceMatchDecision.OTHER_VOICE -> {
@@ -471,7 +523,13 @@ class NovaVoiceCoordinator(
                             lastVoiceBadge = "Unsure (${(vr.score * 100).toInt()}%)"
                         )
                         if (!inContinuousSession) {
-                            ttsManager.speakOfflineOrFallback(msg, lang.localeTag, settings.speakResponses)
+                            ttsManager.speakOfflineOrFallback(
+                                msg,
+                                lang.localeTag,
+                                settings.speakResponses,
+                                settings.speechRate,
+                                settings.speechPitch
+                            )
                         }
                         return@withLock false
                     }
@@ -543,19 +601,42 @@ class NovaVoiceCoordinator(
         // Mute / Unmute microphone phrases
         if (currentPending == null && ContinuousSessionHelper.isMuteMicPhrase(cleaned)) {
             setMicMuted(true)
+            NovaHaptics.play(context, NovaHapticCue.MUTE_TOGGLE, settings.hapticFeedbackEnabled)
             showOverlayBanner("Microphone muted")
             return
         }
         if (currentPending == null && ContinuousSessionHelper.isUnmuteMicPhrase(cleaned)) {
             setMicMuted(false)
+            NovaHaptics.play(context, NovaHapticCue.MUTE_TOGGLE, settings.hapticFeedbackEnabled)
             showOverlayBanner("Microphone unmuted")
+            return
+        }
+
+        // Screen reader helper phrase ("read screen", "screen padho", "screen parho")
+        val lowerCleaned = cleaned.lowercase().trim()
+        if (currentPending == null && (
+                lowerCleaned == "read screen" ||
+                    lowerCleaned == "read this screen" ||
+                    lowerCleaned == "what is on my screen" ||
+                    lowerCleaned == "whats on my screen" ||
+                    lowerCleaned == "screen padho" ||
+                    lowerCleaned == "screen parho"
+                )
+        ) {
+            readActiveScreenAloud()
             return
         }
 
         // Session end phrases ("bas", "stop", "band karo") end active listening immediately
         if (currentPending == null && _state.value.isSessionActive && ContinuousSessionHelper.isSessionEndPhrase(cleaned)) {
             endSession("Session ended. Say \"${settings.wakeWord}\" anytime.")
-            ttsManager.speakOfflineOrFallback("Okay, stopping.", ttsLocaleTag, settings.speakResponses)
+            ttsManager.speakOfflineOrFallback(
+                "Okay, stopping.",
+                ttsLocaleTag,
+                settings.speakResponses,
+                settings.speechRate,
+                settings.speechPitch
+            )
             showOverlayBanner("Session ended")
             return
         }
@@ -575,7 +656,13 @@ class NovaVoiceCoordinator(
                 pendingConfirmation = confirmReq
             )
             showOverlayBanner(prompt)
-            ttsManager.speakOfflineOrFallback(prompt, ttsLocaleTag, settings.speakResponses)
+            ttsManager.speakOfflineOrFallback(
+                prompt,
+                ttsLocaleTag,
+                settings.speakResponses,
+                settings.speechRate,
+                settings.speechPitch
+            )
             return
         }
 
@@ -671,7 +758,13 @@ class NovaVoiceCoordinator(
             }
             // Speak intermediate read-aloud content (e.g. latest message) right away while continuing safe steps
             if (step.intent is NovaIntent.ReadLatestMessage && index < steps.lastIndex) {
-                ttsManager.speakOfflineOrFallback(outcome.responseText, ttsLocaleTag, settings.speakResponses)
+                ttsManager.speakOfflineOrFallback(
+                    outcome.responseText,
+                    ttsLocaleTag,
+                    settings.speakResponses,
+                    settings.speechRate,
+                    settings.speechPitch
+                )
                 delay(400L)
             }
         }
@@ -731,8 +824,24 @@ class NovaVoiceCoordinator(
             } else 0
         )
 
+        NovaHaptics.play(
+            context,
+            if (allSucceeded) NovaHapticCue.CONFIRM else NovaHapticCue.ERROR,
+            settings.hapticFeedbackEnabled
+        )
         showOverlayBanner(combinedResponse)
-        ttsManager.speakOfflineOrFallback(stepResponses.lastOrNull().orEmpty(), ttsLocaleTag, settings.speakResponses)
+        val spokenText = if (settings.verboseAnnouncements) {
+            combinedResponse
+        } else {
+            stepResponses.lastOrNull().orEmpty()
+        }
+        ttsManager.speakOfflineOrFallback(
+            spokenText,
+            ttsLocaleTag,
+            settings.speakResponses,
+            settings.speechRate,
+            settings.speechPitch
+        )
     }
 
     suspend fun confirmPending() {
@@ -753,8 +862,19 @@ class NovaVoiceCoordinator(
             lastResponse = outcome.responseText,
             statusDetail = outcome.responseText
         )
+        NovaHaptics.play(
+            context,
+            if (outcome.succeeded) NovaHapticCue.CONFIRM else NovaHapticCue.ERROR,
+            settings.hapticFeedbackEnabled
+        )
         showOverlayBanner(outcome.responseText)
-        ttsManager.speakOfflineOrFallback(outcome.responseText, lang.localeTag, settings.speakResponses)
+        ttsManager.speakOfflineOrFallback(
+            outcome.responseText,
+            lang.localeTag,
+            settings.speakResponses,
+            settings.speechRate,
+            settings.speechPitch
+        )
     }
 
     fun cancelPending() {
@@ -778,7 +898,13 @@ class NovaVoiceCoordinator(
             statusDetail = outcome.responseText
         )
         showOverlayBanner(outcome.responseText)
-        ttsManager.speakOfflineOrFallback(outcome.responseText, lang.localeTag, settings.speakResponses)
+        ttsManager.speakOfflineOrFallback(
+            outcome.responseText,
+            lang.localeTag,
+            settings.speakResponses,
+            settings.speechRate,
+            settings.speechPitch
+        )
     }
 
     suspend fun teachCorrectionFromHistory(originalHeard: String, correctedCommand: String) {
@@ -790,13 +916,15 @@ class NovaVoiceCoordinator(
         processUtterance(correctedCommand, settings.activeSpeechLanguage, "Edited + Learned")
     }
 
-    private fun handleErrorResponse(msg: String, localeTag: String, speakEnabled: Boolean) {
+    private suspend fun handleErrorResponse(msg: String, localeTag: String, speakEnabled: Boolean) {
+        val settings = preferences.current()
         _state.value = _state.value.copy(
             engineState = if (_state.value.isServiceRunning) VoiceEngineState.WAKE_LISTENING else VoiceEngineState.IDLE,
             statusDetail = msg,
             lastResponse = msg,
             partialTranscript = ""
         )
-        ttsManager.speakOfflineOrFallback(msg, localeTag, speakEnabled)
+        NovaHaptics.play(context, NovaHapticCue.ERROR, settings.hapticFeedbackEnabled)
+        ttsManager.speakOfflineOrFallback(msg, localeTag, speakEnabled, settings.speechRate, settings.speechPitch)
     }
 }

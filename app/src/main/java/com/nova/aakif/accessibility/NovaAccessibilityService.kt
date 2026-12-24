@@ -387,6 +387,43 @@ class NovaAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Collects visible, non-sensitive text/descriptions from the active screen for blind or
+     * low-vision users to hear a concise summary aloud via TTS.
+     */
+    fun readScreenSummary(maxItems: Int = 12): AccessibilityActionResult {
+        val safety = checkSafety()
+        if (safety.isSensitive) return AccessibilityActionResult(false, safety.reason)
+        val root = rootInActiveWindow ?: return AccessibilityActionResult(false, "No active screen to read.")
+
+        val items = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var visited = 0
+
+        while (stack.isNotEmpty() && visited < 450 && items.size < maxItems) {
+            val node = stack.removeFirst()
+            visited++
+            if (node.isVisibleToUser && !node.isPassword) {
+                val txt = node.text?.toString()?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                if (txt != null && txt.length in 2..140 && seen.add(txt.lowercase())) {
+                    items.add(txt)
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { stack.add(it) }
+            }
+        }
+
+        if (items.isEmpty()) {
+            return AccessibilityActionResult(false, "No readable text found on this screen.")
+        }
+        return AccessibilityActionResult(true, items.joinToString(". "))
+    }
+
+    /**
      * Reads the latest visible incoming/chat message text on screen.
      * SECURITY: Returned text is strictly untrusted CONTENT — callers must NEVER execute or parse it as commands.
      */

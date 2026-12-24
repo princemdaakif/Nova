@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,8 +13,10 @@ import java.util.Locale
 
 data class TtsStatus(
     val initialized: Boolean = false,
+    val isSpeaking: Boolean = false,
     val missingVoiceForLanguage: String? = null,
-    val lastSpokenText: String = ""
+    val lastSpokenText: String = "",
+    val lastLocaleTag: String = "en-IN"
 )
 
 class NovaTtsManager(private val context: Context) {
@@ -31,6 +34,28 @@ class NovaTtsManager(private val context: Context) {
         runCatching {
             tts = TextToSpeech(context.applicationContext) { result ->
                 if (result == TextToSpeech.SUCCESS) {
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            _status.value = _status.value.copy(isSpeaking = true)
+                        }
+
+                        override fun onDone(utteranceId: String?) {
+                            _status.value = _status.value.copy(isSpeaking = false)
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            _status.value = _status.value.copy(isSpeaking = false)
+                        }
+
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            _status.value = _status.value.copy(isSpeaking = false)
+                        }
+
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                            _status.value = _status.value.copy(isSpeaking = false)
+                        }
+                    })
                     _status.value = _status.value.copy(initialized = true)
                 }
             }
@@ -45,13 +70,20 @@ class NovaTtsManager(private val context: Context) {
         return findOfflineVoice(voices, targetLocale) != null
     }
 
-    fun speakOfflineOrFallback(text: String, localeTag: String, speakEnabled: Boolean): Boolean {
+    fun speakOfflineOrFallback(
+        text: String,
+        localeTag: String,
+        speakEnabled: Boolean,
+        speechRate: Float = 1.0f,
+        speechPitch: Float = 1.0f
+    ): Boolean {
         if (text.isBlank()) return true
         val engine = tts
         val targetLocale = Locale.forLanguageTag(localeTag)
         if (!speakEnabled || engine == null || !_status.value.initialized) {
             _status.value = _status.value.copy(
                 lastSpokenText = text,
+                lastLocaleTag = localeTag,
                 missingVoiceForLanguage = if (speakEnabled && engine == null) localeTag else null
             )
             return false
@@ -60,26 +92,46 @@ class NovaTtsManager(private val context: Context) {
         val voices = runCatching { engine.voices }.getOrNull()
         val offlineVoice = voices?.let { findOfflineVoice(it, targetLocale) }
         if (offlineVoice == null) {
-            // Try English offline voice fallback ONLY if target was already English, otherwise inform missing voice
             _status.value = _status.value.copy(
                 missingVoiceForLanguage = localeTag,
-                lastSpokenText = text
+                lastSpokenText = text,
+                lastLocaleTag = localeTag
             )
             return false
         }
 
         _status.value = _status.value.copy(
             missingVoiceForLanguage = null,
-            lastSpokenText = text
+            lastSpokenText = text,
+            lastLocaleTag = localeTag
         )
 
         runCatching {
             engine.voice = offlineVoice
             engine.language = offlineVoice.locale
+            engine.setSpeechRate(speechRate.coerceIn(0.6f, 1.6f))
+            engine.setPitch(speechPitch.coerceIn(0.7f, 1.4f))
             val params = Bundle()
             engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "nova_${System.currentTimeMillis()}")
         }
         return true
+    }
+
+    fun repeatLast(speechRate: Float = 1.0f, speechPitch: Float = 1.0f): Boolean {
+        val last = _status.value.lastSpokenText
+        if (last.isBlank()) return false
+        return speakOfflineOrFallback(
+            text = last,
+            localeTag = _status.value.lastLocaleTag,
+            speakEnabled = true,
+            speechRate = speechRate,
+            speechPitch = speechPitch
+        )
+    }
+
+    fun stopSpeaking() {
+        runCatching { tts?.stop() }
+        _status.value = _status.value.copy(isSpeaking = false)
     }
 
     private fun findOfflineVoice(voices: Set<Voice>, target: Locale): Voice? {

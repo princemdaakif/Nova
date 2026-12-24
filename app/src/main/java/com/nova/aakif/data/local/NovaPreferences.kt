@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.map
 
 private val Context.novaDataStore: DataStore<Preferences> by preferencesDataStore(name = "nova_settings")
 
-enum class ThemeMode { SYSTEM, LIGHT, DARK }
+enum class ThemeMode { SYSTEM, LIGHT, DARK, HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT }
 
 data class NovaSettings(
     val activeSpeechLanguage: String = "en",
@@ -51,7 +51,15 @@ data class NovaSettings(
     val lastNotifiedVersion: String = "",
     // Continuous Listening Session
     val continuousSessionEnabled: Boolean = true,
-    val sessionTimeoutSeconds: Int = 30
+    val sessionTimeoutSeconds: Int = 30,
+    // Accessibility & Voice Feedback Controls
+    val speechRate: Float = 1.0f,
+    val speechPitch: Float = 1.0f,
+    val hapticFeedbackEnabled: Boolean = true,
+    val audioChimesEnabled: Boolean = true,
+    val verboseAnnouncements: Boolean = true,
+    val largeTouchControls: Boolean = false,
+    val screenReaderHelpersEnabled: Boolean = true
 )
 
 class NovaPreferences(private val context: Context) {
@@ -82,6 +90,13 @@ class NovaPreferences(private val context: Context) {
         val LAST_NOTIFIED_VERSION = stringPreferencesKey("last_notified_version")
         val CONTINUOUS_SESSION_ENABLED = booleanPreferencesKey("continuous_session_enabled")
         val SESSION_TIMEOUT_SECONDS = androidx.datastore.preferences.core.intPreferencesKey("session_timeout_seconds")
+        val SPEECH_RATE = floatPreferencesKey("speech_rate")
+        val SPEECH_PITCH = floatPreferencesKey("speech_pitch")
+        val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
+        val AUDIO_CHIMES_ENABLED = booleanPreferencesKey("audio_chimes_enabled")
+        val VERBOSE_ANNOUNCEMENTS = booleanPreferencesKey("verbose_announcements")
+        val LARGE_TOUCH_CONTROLS = booleanPreferencesKey("large_touch_controls")
+        val SCREEN_READER_HELPERS_ENABLED = booleanPreferencesKey("screen_reader_helpers_enabled")
     }
 
     val settingsFlow: Flow<NovaSettings> = context.novaDataStore.data.map { prefs ->
@@ -121,7 +136,14 @@ class NovaPreferences(private val context: Context) {
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
             lastNotifiedVersion = prefs[Keys.LAST_NOTIFIED_VERSION] ?: "",
             continuousSessionEnabled = prefs[Keys.CONTINUOUS_SESSION_ENABLED] ?: true,
-            sessionTimeoutSeconds = (prefs[Keys.SESSION_TIMEOUT_SECONDS] ?: 30).coerceIn(10, 120)
+            sessionTimeoutSeconds = (prefs[Keys.SESSION_TIMEOUT_SECONDS] ?: 30).coerceIn(10, 120),
+            speechRate = (prefs[Keys.SPEECH_RATE] ?: 1.0f).coerceIn(0.6f, 1.6f),
+            speechPitch = (prefs[Keys.SPEECH_PITCH] ?: 1.0f).coerceIn(0.7f, 1.4f),
+            hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK_ENABLED] ?: true,
+            audioChimesEnabled = prefs[Keys.AUDIO_CHIMES_ENABLED] ?: true,
+            verboseAnnouncements = prefs[Keys.VERBOSE_ANNOUNCEMENTS] ?: true,
+            largeTouchControls = prefs[Keys.LARGE_TOUCH_CONTROLS] ?: false,
+            screenReaderHelpersEnabled = prefs[Keys.SCREEN_READER_HELPERS_ENABLED] ?: true
         )
     }
 
@@ -234,5 +256,33 @@ class NovaPreferences(private val context: Context) {
 
     suspend fun setSessionTimeoutSeconds(seconds: Int) {
         context.novaDataStore.edit { it[Keys.SESSION_TIMEOUT_SECONDS] = seconds.coerceIn(10, 120) }
+    }
+
+    suspend fun setSpeechRate(rate: Float) {
+        context.novaDataStore.edit { it[Keys.SPEECH_RATE] = rate.coerceIn(0.6f, 1.6f) }
+    }
+
+    suspend fun setSpeechPitch(pitch: Float) {
+        context.novaDataStore.edit { it[Keys.SPEECH_PITCH] = pitch.coerceIn(0.7f, 1.4f) }
+    }
+
+    suspend fun setHapticFeedbackEnabled(enabled: Boolean) {
+        context.novaDataStore.edit { it[Keys.HAPTIC_FEEDBACK_ENABLED] = enabled }
+    }
+
+    suspend fun setAudioChimesEnabled(enabled: Boolean) {
+        context.novaDataStore.edit { it[Keys.AUDIO_CHIMES_ENABLED] = enabled }
+    }
+
+    suspend fun setVerboseAnnouncements(enabled: Boolean) {
+        context.novaDataStore.edit { it[Keys.VERBOSE_ANNOUNCEMENTS] = enabled }
+    }
+
+    suspend fun setLargeTouchControls(enabled: Boolean) {
+        context.novaDataStore.edit { it[Keys.LARGE_TOUCH_CONTROLS] = enabled }
+    }
+
+    suspend fun setScreenReaderHelpersEnabled(enabled: Boolean) {
+        context.novaDataStore.edit { it[Keys.SCREEN_READER_HELPERS_ENABLED] = enabled }
     }
 }

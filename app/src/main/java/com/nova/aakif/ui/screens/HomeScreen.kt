@@ -77,17 +77,30 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Translate
 import com.nova.aakif.R
 import com.nova.aakif.data.local.CommandHistoryEntity
 import com.nova.aakif.data.local.NovaSettings
 import com.nova.aakif.data.model.LanguageCatalog
+import com.nova.aakif.data.model.MIXED_LANGUAGE_CODE
 import com.nova.aakif.data.model.PackStatus
 import com.nova.aakif.ui.CommandPreviewResult
+import com.nova.aakif.ui.components.LanguagePickerSheet
 import com.nova.aakif.ui.i18n.UiStrings
+import com.nova.aakif.ui.theme.LocalHighContrast
+import com.nova.aakif.ui.theme.LocalLargeTouchControls
 import com.nova.aakif.ui.theme.NovaSuccess
 import com.nova.aakif.ui.theme.NovaWarning
 import com.nova.aakif.voice.TtsStatus
@@ -128,15 +141,39 @@ fun HomeScreen(
     onDeleteHistoryItem: (Long) -> Unit,
     onEditHistoryItem: (originalHeard: String, correctedCommand: String) -> Unit = { _, _ -> },
     onClearHistory: () -> Unit,
+    onDownloadSherpaLanguage: (String) -> Unit = {},
+    onReadScreenAloud: () -> Unit = {},
+    onRepeatLastReply: () -> Unit = {},
+    onStopSpeaking: () -> Unit = {},
+    onShowItemNumbers: () -> Unit = {},
+    visualizerContent: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var typedQuery by remember { mutableStateOf("") }
-    val activeLang = LanguageCatalog.byCode(settings.activeSpeechLanguage)
+    var showLanguageSheet by remember { mutableStateOf(false) }
+    val isHighContrast = LocalHighContrast.current
+    val activeLangLabel = if (settings.activeSpeechLanguage == MIXED_LANGUAGE_CODE) {
+        "Mixed (EN/HI/UR/Dakhni)"
+    } else {
+        val activeLang = LanguageCatalog.byCode(settings.activeSpeechLanguage)
+        "${activeLang.nativeName} (${activeLang.englishName})"
+    }
 
     val installedLangs = remember(packStatuses) {
         LanguageCatalog.allLanguages.filter { lang ->
             lang.code == "en" || (packStatuses[lang.code] as? PackStatus.Installed)?.verified == true
         }
+    }
+
+    if (showLanguageSheet) {
+        LanguagePickerSheet(
+            activeLanguageCode = settings.activeSpeechLanguage,
+            packStatuses = packStatuses,
+            onSelectLanguage = onSelectSpeechLanguage,
+            onDownloadLanguage = onDownloadSherpaLanguage,
+            onOpenLanguageManager = onOpenLanguages,
+            onDismiss = { showLanguageSheet = false }
+        )
     }
 
     LazyColumn(
@@ -229,11 +266,26 @@ fun HomeScreen(
                 onDownloadVosk = onDownloadVosk,
                 onCancelVoskDownload = onCancelVoskDownload,
                 onOpenVoiceLock = onOpenVoiceLock,
-                onOpenLanguages = onOpenLanguages
+                onOpenLanguages = onOpenLanguages,
+                visualizerContent = visualizerContent
             )
         }
 
-        // Active Speech Language selector strip
+        // Screen Reader & Accessibility Quick Helpers Bar
+        if (settings.screenReaderHelpersEnabled) {
+            item {
+                AccessibilityQuickBar(
+                    isSpeaking = ttsStatus.isSpeaking,
+                    onReadScreenAloud = onReadScreenAloud,
+                    onRepeatOrStop = {
+                        if (ttsStatus.isSpeaking) onStopSpeaking() else onRepeatLastReply()
+                    },
+                    onShowItemNumbers = onShowItemNumbers
+                )
+            }
+        }
+
+        // Active Speech Language selector strip (English + 22 scheduled Indian languages)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -242,14 +294,41 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${strings.speechLanguageLabel}: ${activeLang.nativeName} (${activeLang.englishName})",
-                        style = MaterialTheme.typography.titleMedium
+                        text = "${strings.speechLanguageLabel}: $activeLangLabel",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { heading() }
                     )
-                    TextButton(onClick = onOpenLanguages, modifier = Modifier.testTag("home_manage_packs_btn")) {
-                        Text("+ Packs")
+                    TextButton(
+                        onClick = { showLanguageSheet = true },
+                        modifier = Modifier.testTag("home_all_23_languages_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Translate,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("All 23")
                     }
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item(key = "all_23_chip") {
+                        FilterChip(
+                            selected = false,
+                            onClick = { showLanguageSheet = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Translate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("English + 22 Indian") },
+                            modifier = Modifier.testTag("speech_chip_all_23")
+                        )
+                    }
                     items(installedLangs, key = { it.code }) { lang ->
                         FilterChip(
                             selected = settings.activeSpeechLanguage == lang.code,
@@ -643,18 +722,24 @@ private fun MicHeroCard(
     onDownloadVosk: () -> Unit,
     onCancelVoskDownload: () -> Unit,
     onOpenVoiceLock: () -> Unit,
-    onOpenLanguages: () -> Unit
+    onOpenLanguages: () -> Unit,
+    visualizerContent: @Composable () -> Unit = {}
 ) {
+    val isHighContrast = LocalHighContrast.current
+    val largeTouch = LocalLargeTouchControls.current
     val isCapturing = voiceState.engineState == VoiceEngineState.CAPTURING_COMMAND ||
         voiceState.engineState == VoiceEngineState.PROCESSING
     // Only run the infinite pulse animation during active capture/session so idle scrolling stays 60-120fps.
     val showPulse = isCapturing || voiceState.isSessionActive
+    val micContainerSize = if (largeTouch) 152.dp else 136.dp
+    val micButtonSize = if (largeTouch) 112.dp else 96.dp
 
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = if (isHighContrast) BorderStroke(2.dp, MaterialTheme.colorScheme.outline) else null,
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isHighContrast) 0.dp else 2.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -666,7 +751,7 @@ private fun MicHeroCard(
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(136.dp)
+                modifier = Modifier.size(micContainerSize)
             ) {
                 if (showPulse) {
                     val pulseTransition = rememberInfiniteTransition(label = "micPulse")
@@ -703,7 +788,7 @@ private fun MicHeroCard(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(96.dp)
+                        .size(micButtonSize)
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
@@ -720,7 +805,7 @@ private fun MicHeroCard(
                         imageVector = if (isCapturing) Icons.Filled.GraphicEq else Icons.Filled.Mic,
                         contentDescription = strings.tapToSpeak,
                         tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(42.dp)
+                        modifier = Modifier.size(if (largeTouch) 48.dp else 42.dp)
                     )
                 }
             }
@@ -728,8 +813,12 @@ private fun MicHeroCard(
             Text(
                 text = if (isCapturing) strings.listening else voiceState.statusDetail,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
             )
+
+            // Live offline voice assistant visualizer (Vosk + Sherpa-ONNX status & reactive waveform)
+            visualizerContent()
 
             if (voiceState.partialTranscript.isNotBlank()) {
                 Text(
@@ -996,6 +1085,99 @@ private fun MicHeroCard(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccessibilityQuickBar(
+    isSpeaking: Boolean,
+    onReadScreenAloud: () -> Unit,
+    onRepeatOrStop: () -> Unit,
+    onShowItemNumbers: () -> Unit
+) {
+    val isHighContrast = LocalHighContrast.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (isHighContrast) 2.dp else 1.dp,
+            color = if (isHighContrast) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("accessibility_quick_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AccessibilityNew,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Accessibility & Screen Reader Helpers",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onReadScreenAloud,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("a11y_read_screen_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Read", maxLines = 1)
+                }
+                FilledTonalButton(
+                    onClick = onRepeatOrStop,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("a11y_repeat_stop_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isSpeaking) Icons.Filled.Stop else Icons.Filled.Replay,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isSpeaking) "Stop" else "Repeat", maxLines = 1)
+                }
+                FilledTonalButton(
+                    onClick = onShowItemNumbers,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("a11y_numbers_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FormatListNumbered,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Numbers", maxLines = 1)
                 }
             }
         }

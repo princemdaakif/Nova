@@ -619,6 +619,72 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { app.preferences.setStartOnBoot(enabled) }
     }
 
+    fun setSpeechRate(rate: Float) {
+        viewModelScope.launch { app.preferences.setSpeechRate(rate) }
+    }
+
+    fun setSpeechPitch(pitch: Float) {
+        viewModelScope.launch { app.preferences.setSpeechPitch(pitch) }
+    }
+
+    fun setHapticFeedbackEnabled(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.setHapticFeedbackEnabled(enabled) }
+    }
+
+    fun setAudioChimesEnabled(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.setAudioChimesEnabled(enabled) }
+    }
+
+    fun setVerboseAnnouncements(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.setVerboseAnnouncements(enabled) }
+    }
+
+    fun setLargeTouchControls(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.setLargeTouchControls(enabled) }
+    }
+
+    fun setScreenReaderHelpersEnabled(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.setScreenReaderHelpersEnabled(enabled) }
+    }
+
+    fun readScreenAloud() {
+        viewModelScope.launch { app.voiceCoordinator.readActiveScreenAloud() }
+    }
+
+    fun repeatLastReply() {
+        viewModelScope.launch { app.voiceCoordinator.repeatLastReply() }
+    }
+
+    fun stopSpeaking() {
+        app.voiceCoordinator.stopSpeaking()
+    }
+
+    fun testVoiceFeedback() {
+        val s = settings.value
+        val lang = com.nova.aakif.data.model.LanguageCatalog.byCode(s.activeSpeechLanguage)
+        val spoke = app.ttsManager.speakOfflineOrFallback(
+            text = "Hello, this is Nova speaking offline at ${(s.speechRate * 100).toInt()} percent speed.",
+            localeTag = lang.localeTag,
+            speakEnabled = true,
+            speechRate = s.speechRate,
+            speechPitch = s.speechPitch
+        )
+        com.nova.aakif.voice.NovaHaptics.play(app, com.nova.aakif.voice.NovaHapticCue.CONFIRM, s.hapticFeedbackEnabled)
+        if (!spoke) {
+            _uiMessage.value = "Offline TTS voice not installed for ${lang.englishName}. Install it in Android Text-to-Speech settings."
+        }
+    }
+
+    fun showItemNumbersOnScreen() {
+        val acc = NovaAccessibilityService.instance
+        if (acc == null) {
+            _uiMessage.value = "Enable Nova Accessibility in Setup first to show item numbers."
+            return
+        }
+        val res = acc.showNumbers()
+        _uiMessage.value = res.message
+    }
+
     fun saveWakeWord(phrase: String) {
         viewModelScope.launch {
             val oldPhrase = settings.value.wakeWord
