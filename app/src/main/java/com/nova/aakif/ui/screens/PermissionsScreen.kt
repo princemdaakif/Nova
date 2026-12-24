@@ -1,6 +1,9 @@
 package com.nova.aakif.ui.screens
 
+import android.app.StatusBarManager
 import android.app.role.RoleManager
+import android.content.ComponentName
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,6 +51,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.nova.aakif.R
+import com.nova.aakif.quick.NovaQuickSettingsTile
 import com.nova.aakif.ui.NovaPermissionId
 import com.nova.aakif.ui.PermissionItemState
 import com.nova.aakif.ui.PermissionsHelper
@@ -141,6 +146,76 @@ fun PermissionsScreen(
                     }
                 }
             )
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("quick_controls_setup_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = "Quick Settings Tile",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Quick Settings Tile & Widget",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Start, mute, or stop Nova from the Quick Settings shade or by adding the Nova widget to your home screen.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                val sbm = context.getSystemService(StatusBarManager::class.java)
+                                if (sbm != null) {
+                                    sbm.requestAddTileService(
+                                        ComponentName(context, NovaQuickSettingsTile::class.java),
+                                        context.getString(R.string.qs_tile_label),
+                                        Icon.createWithResource(context, R.drawable.ic_qs_nova),
+                                        context.mainExecutor
+                                    ) { result ->
+                                        val msg = when (result) {
+                                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                                                "Nova tile added to Quick Settings!"
+                                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                                                "Nova tile is already in Quick Settings."
+                                            else ->
+                                                "You can also drag Nova in Quick Settings -> Edit."
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Pull down Quick Settings, tap Edit, and drag Nova to your tiles.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.testTag("add_qs_tile_button")
+                    ) {
+                        Text("Add Tile")
+                    }
+                }
+            }
         }
 
         if (showFinishButton) {

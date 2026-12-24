@@ -299,6 +299,10 @@ class NovaViewModel(application: Application) : AndroidViewModel(application) {
         app.voiceCoordinator.endSession("Say \"${settings.value.wakeWord}\" anytime.")
     }
 
+    fun toggleMicMute() {
+        app.voiceCoordinator.toggleMicMuted()
+    }
+
     fun pickDisambiguation(oneBasedIndex: Int) {
         viewModelScope.launch { app.voiceCoordinator.pickDisambiguation(oneBasedIndex) }
     }

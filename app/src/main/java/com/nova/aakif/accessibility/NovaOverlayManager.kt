@@ -23,6 +23,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
     private var numbersRootView: FrameLayout? = null
     private var bannerView: TextView? = null
     private var micContainerView: LinearLayout? = null
+    private var mutePillView: TextView? = null
     private var micPillView: TextView? = null
     private var captionView: TextView? = null
     private var confirmRowView: LinearLayout? = null
@@ -30,10 +31,15 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
     private var lastPillText: String = ""
     private var lastPillBgColor: Int = 0
     private var lastPillStrokeColor: Int = 0
+    private var lastMuteText: String = ""
+    private var lastMuteBgColor: Int = 0
+    private var lastMuteStrokeColor: Int = 0
     private var lastCaptionText: String = ""
     private var lastConfirmText: String = ""
     @Volatile
     private var pillTapListener: (() -> Unit)? = null
+    @Volatile
+    private var muteTapListener: (() -> Unit)? = null
     @Volatile
     private var confirmTapListener: (() -> Unit)? = null
     @Volatile
@@ -165,35 +171,65 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
         label: String = "Listening",
         isActiveSession: Boolean = true,
         isPaused: Boolean = false,
+        isMuted: Boolean = false,
         partialCaption: String = "",
         confirmPrompt: String? = null,
         onPillTap: (() -> Unit)? = null,
+        onMuteTap: (() -> Unit)? = null,
         onConfirmTap: (() -> Unit)? = null,
         onCancelTap: (() -> Unit)? = null
     ) {
         mainHandler.post {
             if (!canRenderOverlay()) return@post
             val density = context.resources.displayMetrics.density
+            val isHalted = isPaused || isMuted
             val bgColor = when {
-                isPaused -> Color.argb(235, 120, 82, 0)
-                isActiveSession -> Color.argb(240, 0, 118, 108)
-                else -> Color.argb(220, 22, 34, 52)
+                isHalted -> Color.argb(238, 120, 74, 0)
+                isActiveSession -> Color.argb(242, 0, 118, 108)
+                else -> Color.argb(225, 22, 34, 52)
             }
             val strokeColor = when {
-                isPaused -> Color.argb(220, 255, 196, 61)
+                isHalted -> Color.argb(230, 255, 196, 61)
                 isActiveSession -> Color.argb(235, 0, 230, 195)
                 else -> Color.argb(180, 120, 170, 220)
             }
             val displayText = when {
-                isPaused -> "● Paused • Tap"
+                isPaused -> "● Call paused ×"
+                isMuted -> "● Muted ×"
                 isActiveSession -> "● $label ×"
                 else -> "○ Nova"
             }
+            val muteText = if (isMuted) "Unmute" else "Mute"
+            val muteBgColor = if (isMuted) Color.argb(242, 168, 102, 0) else Color.argb(235, 28, 44, 68)
+            val muteStrokeColor = if (isMuted) Color.argb(240, 255, 210, 92) else Color.argb(200, 130, 180, 230)
 
             if (micContainerView == null) {
                 val container = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.END
+                }
+
+                val controlsRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+
+                val mutePill = TextView(context).apply {
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setPadding(
+                        (14 * density).toInt(),
+                        (10 * density).toInt(),
+                        (14 * density).toInt(),
+                        (10 * density).toInt()
+                    )
+                    minHeight = (44 * density).toInt()
+                    gravity = Gravity.CENTER
+                    elevation = 10f * density
+                    isClickable = true
+                    tag = "overlay_mute_btn"
+                    contentDescription = "Mute or unmute Nova microphone"
+                    setOnClickListener { muteTapListener?.invoke() }
                 }
 
                 val pill = TextView(context).apply {
@@ -205,13 +241,23 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                         (14 * density).toInt(),
                         (10 * density).toInt()
                     )
-                    minHeight = (38 * density).toInt()
+                    minHeight = (44 * density).toInt()
                     gravity = Gravity.CENTER
                     elevation = 10f * density
                     isClickable = true
+                    tag = "overlay_stop_btn"
                     contentDescription = "Nova listening indicator. Tap to stop session."
                     setOnClickListener { pillTapListener?.invoke() }
                 }
+
+                controlsRow.addView(mutePill, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (6 * density).toInt() })
+                controlsRow.addView(pill, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ))
                 val caption = TextView(context).apply {
                     setTextColor(Color.WHITE)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -301,7 +347,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                 confirmRow.addView(confirmLabel)
                 confirmRow.addView(buttonsRow)
 
-                container.addView(pill, LinearLayout.LayoutParams(
+                container.addView(controlsRow, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ))
@@ -328,6 +374,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
                 runCatching {
                     windowManager?.addView(container, params)
                     micContainerView = container
+                    mutePillView = mutePill
                     micPillView = pill
                     captionView = caption
                     confirmRowView = confirmRow
@@ -336,8 +383,24 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
             }
 
             pillTapListener = onPillTap
+            muteTapListener = onMuteTap
             confirmTapListener = onConfirmTap
             cancelTapListener = onCancelTap
+
+            if (lastMuteText != muteText) {
+                mutePillView?.text = muteText
+                lastMuteText = muteText
+            }
+            if (lastMuteBgColor != muteBgColor || lastMuteStrokeColor != muteStrokeColor) {
+                mutePillView?.background = GradientDrawable().apply {
+                    cornerRadius = 999 * density
+                    setColor(muteBgColor)
+                    setStroke((1.2f * density).toInt(), muteStrokeColor)
+                }
+                lastMuteBgColor = muteBgColor
+                lastMuteStrokeColor = muteStrokeColor
+            }
+            mutePillView?.visibility = if (onMuteTap != null && !isPaused) View.VISIBLE else View.GONE
 
             if (lastPillText != displayText) {
                 micPillView?.text = displayText
@@ -405,6 +468,7 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
     private fun clearMicIndicatorInternal() {
         val view: View? = micContainerView
         micContainerView = null
+        mutePillView = null
         micPillView = null
         captionView = null
         confirmRowView = null
@@ -412,9 +476,13 @@ class NovaOverlayManager(private val context: Context, private val isAccessibili
         lastPillText = ""
         lastPillBgColor = 0
         lastPillStrokeColor = 0
+        lastMuteText = ""
+        lastMuteBgColor = 0
+        lastMuteStrokeColor = 0
         lastCaptionText = ""
         lastConfirmText = ""
         pillTapListener = null
+        muteTapListener = null
         confirmTapListener = null
         cancelTapListener = null
         if (view != null) {

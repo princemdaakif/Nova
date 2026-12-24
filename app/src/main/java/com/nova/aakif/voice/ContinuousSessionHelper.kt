@@ -24,6 +24,20 @@ object ContinuousSessionHelper {
         "بھیج", "بھیج دو"
     )
 
+    private val muteMicPhrases = setOf(
+        "mute", "mute mic", "mute microphone", "mic mute", "pause mic",
+        "pause listening", "mic band karo", "mic band", "mute karo",
+        "माइक म्यूट", "माइक बंद करो", "माइक बंद",
+        "مائیک میوٹ", "مائیک بند کرو"
+    )
+
+    private val unmuteMicPhrases = setOf(
+        "unmute", "unmute mic", "unmute microphone", "mic unmute", "resume mic",
+        "resume listening", "mic chalu karo", "mic chalu", "unmute karo",
+        "माइक अनम्यूट", "माइक चालू करो", "माइक चालू",
+        "مائیک ان میوٹ", "مائیک چالو کرو"
+    )
+
     /**
      * Checks if the utterance begins with the configured wake phrase (e.g. "Hey Nova")
      * or its core name ("Nova"). Returns Pair(matchedWake, remainderCommand).
@@ -137,6 +151,22 @@ object ContinuousSessionHelper {
             .trim('.', ',', '!', '?', '।', '۔')
             .replace(Regex("\\s+"), " ")
         return norm in bareSendPhrases
+    }
+
+    fun isMuteMicPhrase(utterance: String): Boolean {
+        val norm = utterance.lowercase()
+            .trim()
+            .trim('.', ',', '!', '?', '।', '۔')
+            .replace(Regex("\\s+"), " ")
+        return norm in muteMicPhrases
+    }
+
+    fun isUnmuteMicPhrase(utterance: String): Boolean {
+        val norm = utterance.lowercase()
+            .trim()
+            .trim('.', ',', '!', '?', '।', '۔')
+            .replace(Regex("\\s+"), " ")
+        return norm in unmuteMicPhrases
     }
 
     fun shouldKeepSessionOpenAfter(intent: NovaIntent): Boolean = when (intent) {

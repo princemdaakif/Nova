@@ -77,9 +77,11 @@ class NovaAccessibilityService : AccessibilityService() {
         label: String,
         isActiveSession: Boolean,
         isPaused: Boolean = false,
+        isMuted: Boolean = false,
         partialCaption: String = "",
         confirmPrompt: String? = null,
         onPillTap: (() -> Unit)? = null,
+        onMuteTap: (() -> Unit)? = null,
         onConfirmTap: (() -> Unit)? = null,
         onCancelTap: (() -> Unit)? = null
     ) {
@@ -91,9 +93,11 @@ class NovaAccessibilityService : AccessibilityService() {
             label = label,
             isActiveSession = isActiveSession,
             isPaused = isPaused,
+            isMuted = isMuted,
             partialCaption = partialCaption,
             confirmPrompt = confirmPrompt,
             onPillTap = onPillTap,
+            onMuteTap = onMuteTap,
             onConfirmTap = onConfirmTap,
             onCancelTap = onCancelTap
         )

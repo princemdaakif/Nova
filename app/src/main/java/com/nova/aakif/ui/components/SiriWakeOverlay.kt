@@ -37,6 +37,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nova.aakif.ui.theme.NovaWarning
 import com.nova.aakif.voice.VoiceEngineState
 import com.nova.aakif.voice.VoiceUiRuntimeState
 import kotlin.math.PI
@@ -76,14 +79,17 @@ fun SiriWakeOverlay(
     voiceState: VoiceUiRuntimeState,
     micLevelProvider: () -> Float,
     onStop: () -> Unit,
+    onToggleMute: () -> Unit = {},
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isCapturing = voiceState.engineState == VoiceEngineState.CAPTURING_COMMAND
     val isProcessing = voiceState.engineState == VoiceEngineState.PROCESSING
-    val hasPending = voiceState.pendingConfirmation != null
-    val visible = isCapturing || isProcessing || voiceState.isSessionActive || hasPending
+    val isMuted = voiceState.isMicMuted
+    val pending = voiceState.pendingConfirmation
+    val hasPending = pending != null
+    val visible = isCapturing || isProcessing || voiceState.isSessionActive || isMuted || hasPending
 
     AnimatedVisibility(
         visible = visible,
@@ -103,14 +109,15 @@ fun SiriWakeOverlay(
         val statusLabel = when {
             hasPending -> "Confirm action"
             voiceState.isPausedForCall -> "Paused for call"
+            isMuted -> "Microphone muted"
             isProcessing -> "Thinking..."
             voiceState.isSessionActive && voiceState.sessionSecondsRemaining > 0 ->
                 "Listening • ${voiceState.sessionSecondsRemaining}s"
             else -> "Listening..."
         }
 
-        val primaryColor = MaterialTheme.colorScheme.primary
-        val secondaryColor = MaterialTheme.colorScheme.secondary
+        val primaryColor = if (isMuted) NovaWarning else MaterialTheme.colorScheme.primary
+        val secondaryColor = if (isMuted) NovaWarning.copy(alpha = 0.72f) else MaterialTheme.colorScheme.secondary
         val tertiaryColor = MaterialTheme.colorScheme.tertiary
         val surfaceColor = MaterialTheme.colorScheme.surface
 
@@ -176,7 +183,8 @@ fun SiriWakeOverlay(
                             )
                             Text(
                                 text = when {
-                                    hasPending -> voiceState.pendingConfirmation?.summary.orEmpty()
+                                    pending != null -> pending.summary
+                                    isMuted -> "Tap mic to resume listening"
                                     voiceState.partialTranscript.isNotBlank() -> "\"${voiceState.partialTranscript}\""
                                     isProcessing -> "Running offline command..."
                                     else -> "Speak naturally or say \"bas\" to stop"
@@ -186,6 +194,20 @@ fun SiriWakeOverlay(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        if (!hasPending) {
+                            IconButton(
+                                onClick = onToggleMute,
+                                modifier = Modifier.testTag("siri_overlay_mute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                    contentDescription = if (isMuted) "Unmute microphone" else "Mute microphone",
+                                    tint = if (isMuted) NovaWarning else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
 
                         IconButton(
@@ -201,8 +223,8 @@ fun SiriWakeOverlay(
                         }
                     }
 
-                    // Live audio-reactive ribbon wave (only animated while active)
-                    if (!hasPending) {
+                    // Live audio-reactive ribbon wave (hidden while muted to save GPU work)
+                    if (!hasPending && !isMuted) {
                         SiriRibbonWave(
                             micLevelProvider = micLevelProvider,
                             isProcessing = isProcessing,
@@ -213,7 +235,7 @@ fun SiriWakeOverlay(
                                 .fillMaxWidth()
                                 .height(32.dp)
                         )
-                    } else {
+                    } else if (hasPending) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)

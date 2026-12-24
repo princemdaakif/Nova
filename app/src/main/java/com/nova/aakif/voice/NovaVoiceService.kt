@@ -24,6 +24,7 @@ import com.nova.aakif.R
 import com.nova.aakif.accessibility.NovaAccessibilityService
 import com.nova.aakif.accessibility.NovaOverlayManager
 import com.nova.aakif.data.model.VoskVariant
+import com.nova.aakif.quick.NovaControlSurfaceUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +54,10 @@ class NovaVoiceService : Service() {
     private var modeChangedListener: Any? = null
     private var lastNotifText: String = ""
     private var lastNotifSession: Boolean = false
+    private var lastNotifMuted: Boolean = false
+    private var lastControlRunning: Boolean = false
+    private var lastControlSession: Boolean = false
+    private var lastControlMuted: Boolean = false
     private var lastNotifMs: Long = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -118,12 +123,26 @@ class NovaVoiceService : Service() {
                 stopServiceCleanly()
                 return START_NOT_STICKY
             }
+            ACTION_TOGGLE_MUTE -> {
+                val nowMuted = app.voiceCoordinator.toggleMicMuted()
+                NovaControlSurfaceUpdater.refreshAll(this)
+                if (!nowMuted && !app.voiceCoordinator.state.value.isServiceRunning) {
+                    if (!promoteToForeground("Starting Nova voice listener...")) {
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    startWakeWordLoop()
+                }
+                return START_STICKY
+            }
             ACTION_END_SESSION -> {
                 app.voiceCoordinator.endSession("Session ended.")
                 hideMicIndicatorEverywhere()
+                NovaControlSurfaceUpdater.refreshAll(this)
                 return START_STICKY
             }
             ACTION_LISTEN_NOW -> {
+                app.voiceCoordinator.setMicMuted(false)
                 if (!promoteToForeground("Listening for command...")) {
                     stopSelf()
                     return START_NOT_STICKY
@@ -132,6 +151,7 @@ class NovaVoiceService : Service() {
                 return START_STICKY
             }
             else -> {
+                app.voiceCoordinator.setMicMuted(false)
                 if (!promoteToForeground("Starting Nova voice listener...")) {
                     stopSelf()
                     return START_NOT_STICKY
@@ -162,6 +182,7 @@ class NovaVoiceService : Service() {
         label: String,
         isActiveSession: Boolean,
         isPaused: Boolean = false,
+        isMuted: Boolean = false,
         partialCaption: String = "",
         confirmPrompt: String? = null
     ) {
@@ -171,8 +192,13 @@ class NovaVoiceService : Service() {
             return
         }
         val onTapPill: () -> Unit = {
+            app.voiceCoordinator.setMicMuted(false)
             app.voiceCoordinator.endSession("Session ended.")
             hideMicIndicatorEverywhere()
+        }
+        val onMuteTap: () -> Unit = {
+            app.voiceCoordinator.toggleMicMuted()
+            NovaControlSurfaceUpdater.refreshAll(this)
         }
         val onConfirm: () -> Unit = {
             serviceScope.launch { app.voiceCoordinator.confirmPending() }
@@ -187,9 +213,11 @@ class NovaVoiceService : Service() {
                 label = label,
                 isActiveSession = isActiveSession,
                 isPaused = isPaused,
+                isMuted = isMuted,
                 partialCaption = partialCaption,
                 confirmPrompt = confirmPrompt,
                 onPillTap = onTapPill,
+                onMuteTap = onMuteTap,
                 onConfirmTap = onConfirm,
                 onCancelTap = onCancel
             )
@@ -198,9 +226,11 @@ class NovaVoiceService : Service() {
                 label = label,
                 isActiveSession = isActiveSession,
                 isPaused = isPaused,
+                isMuted = isMuted,
                 partialCaption = partialCaption,
                 confirmPrompt = confirmPrompt,
                 onPillTap = onTapPill,
+                onMuteTap = onMuteTap,
                 onConfirmTap = onConfirm,
                 onCancelTap = onCancel
             )
@@ -257,6 +287,13 @@ class NovaVoiceService : Service() {
                     continue
                 }
 
+                // Pause AudioRecord cleanly when user mutes microphone via overlay, widget, tile, or notification
+                if (app.voiceCoordinator.state.value.isMicMuted) {
+                    app.voiceCoordinator.updateMicLevel(0f, force = true)
+                    delay(250L)
+                    continue
+                }
+
                 // Refresh screen lock state
                 screenOffOrLocked = isDeviceLockedOrOff()
 
@@ -285,11 +322,18 @@ class NovaVoiceService : Service() {
                     variant = activeVoskVariant,
                     vadSensitivity = settings.vadSensitivity,
                     pauseTimeoutMs = settings.pauseTimeoutMs,
-                    shouldPause = { isCallInProgress() || app.voiceCoordinator.isExternalMicBusy },
+                    shouldPause = {
+                        isCallInProgress() ||
+                            app.voiceCoordinator.isExternalMicBusy ||
+                            app.voiceCoordinator.state.value.isMicMuted
+                    },
                     isForceOpenGate = { app.voiceCoordinator.isAppInForeground },
                     onAudioLevel = { app.voiceCoordinator.updateMicLevel(it) }
                 ) { wakeAudio, tailOnlyAudio, inlineCommand ->
-                    if (isCallInProgress() || app.voiceCoordinator.isExternalMicBusy) return@listenForWakeWord
+                    if (isCallInProgress() ||
+                        app.voiceCoordinator.isExternalMicBusy ||
+                        app.voiceCoordinator.state.value.isMicMuted
+                    ) return@listenForWakeWord
 
                     val allowed = app.voiceCoordinator.verifyWakeWordSpeaker(wakeAudio)
                     if (!allowed) return@listenForWakeWord
@@ -376,7 +420,9 @@ class NovaVoiceService : Service() {
     private suspend fun runContinuousSessionLoop() {
         val settings = app.preferences.current()
         val timeoutMs = settings.sessionTimeoutSeconds.coerceIn(10, 120) * 1000L
-        var lastOwnerActivityMs = System.currentTimeMillis()
+        val maxSessionDurationMs = 10 * 60_000L // Joyride-style 10-minute session safety limit
+        val sessionStartMs = System.currentTimeMillis()
+        var lastOwnerActivityMs = sessionStartMs
         app.voiceCoordinator.startSession(settings.sessionTimeoutSeconds)
 
         while (true) {
@@ -393,6 +439,18 @@ class NovaVoiceService : Service() {
             if (!app.voiceCoordinator.state.value.isSessionActive) {
                 hideMicIndicatorEverywhere()
                 return
+            }
+            if (System.currentTimeMillis() - sessionStartMs >= maxSessionDurationMs) {
+                app.voiceCoordinator.setMicMuted(false)
+                app.voiceCoordinator.endSession("Reached 10-minute session limit. Say \"${settings.wakeWord}\" anytime.")
+                hideMicIndicatorEverywhere()
+                return
+            }
+            if (app.voiceCoordinator.state.value.isMicMuted) {
+                // Keep session alive while manually muted without burning silence countdown
+                lastOwnerActivityMs = System.currentTimeMillis()
+                delay(250L)
+                continue
             }
 
             val elapsed = System.currentTimeMillis() - lastOwnerActivityMs
@@ -446,23 +504,39 @@ class NovaVoiceService : Service() {
     private fun observeCoordinatorForNotification() {
         serviceScope.launch {
             app.voiceCoordinator.state.collectLatest { st ->
+                if (st.isServiceRunning != lastControlRunning ||
+                    st.isSessionActive != lastControlSession ||
+                    st.isMicMuted != lastControlMuted
+                ) {
+                    lastControlRunning = st.isServiceRunning
+                    lastControlSession = st.isSessionActive
+                    lastControlMuted = st.isMicMuted
+                    NovaControlSurfaceUpdater.refreshAll(this@NovaVoiceService)
+                }
+
                 if (st.isServiceRunning) {
                     val now = System.currentTimeMillis()
-                    val textChanged = st.statusDetail != lastNotifText || st.isSessionActive != lastNotifSession
-                    if (textChanged && (now - lastNotifMs >= 350L || st.isSessionActive != lastNotifSession)) {
+                    val stateChanged = st.isSessionActive != lastNotifSession || st.isMicMuted != lastNotifMuted
+                    val textChanged = st.statusDetail != lastNotifText || stateChanged
+                    if (textChanged && (now - lastNotifMs >= 350L || stateChanged)) {
                         lastNotifText = st.statusDetail
                         lastNotifSession = st.isSessionActive
+                        lastNotifMuted = st.isMicMuted
                         lastNotifMs = now
                         val nm = getSystemService(android.app.NotificationManager::class.java)
                         runCatching {
-                            nm?.notify(NOTIFICATION_ID, buildNotification(st.statusDetail, st.isSessionActive))
+                            nm?.notify(
+                                NOTIFICATION_ID,
+                                buildNotification(st.statusDetail, st.isSessionActive, st.isMicMuted)
+                            )
                         }
                     }
 
-                    // Keep the interactive floating pill synced with live captions & Confirm/Cancel buttons
-                    if (st.isSessionActive || st.pendingConfirmation != null || st.partialTranscript.isNotBlank()) {
+                    // Keep the interactive floating pill synced with live captions, Mute, and Confirm/Cancel buttons
+                    if (st.isSessionActive || st.isMicMuted || st.pendingConfirmation != null || st.partialTranscript.isNotBlank()) {
                         val label = when {
                             st.isPausedForCall -> "Paused"
+                            st.isMicMuted -> "Muted"
                             st.isSessionActive && st.sessionSecondsRemaining > 0 -> "Listening • ${st.sessionSecondsRemaining}s"
                             else -> "Listening"
                         }
@@ -470,6 +544,7 @@ class NovaVoiceService : Service() {
                             label = label,
                             isActiveSession = st.isSessionActive,
                             isPaused = st.isPausedForCall,
+                            isMuted = st.isMicMuted,
                             partialCaption = st.partialTranscript,
                             confirmPrompt = st.pendingConfirmation?.summary
                         )
@@ -483,7 +558,11 @@ class NovaVoiceService : Service() {
         }
     }
 
-    private fun buildNotification(statusText: String, isSessionActive: Boolean = false): Notification {
+    private fun buildNotification(
+        statusText: String,
+        isSessionActive: Boolean = false,
+        isMicMuted: Boolean = false
+    ): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
             100,
@@ -507,14 +586,32 @@ class NovaVoiceService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val muteIntent = PendingIntent.getService(
+            this,
+            104,
+            Intent(this, NovaVoiceService::class.java).apply { action = ACTION_TOGGLE_MUTE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = when {
+            isMicMuted -> "Nova • Muted"
+            isSessionActive -> "Nova • Active Session"
+            else -> getString(R.string.app_name)
+        }
+
         val builder = NotificationCompat.Builder(this, NovaApplication.CHANNEL_LISTENING)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(if (isSessionActive) "Nova • Active Session" else getString(R.string.app_name))
+            .setSmallIcon(R.drawable.ic_qs_nova)
+            .setContentTitle(title)
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent)
             .addAction(android.R.drawable.ic_btn_speak_now, "Listen", listenNowIntent)
+            .addAction(
+                if (isMicMuted) android.R.drawable.ic_lock_silent_mode_off else android.R.drawable.ic_lock_silent_mode,
+                if (isMicMuted) "Unmute" else "Mute",
+                muteIntent
+            )
 
         if (isSessionActive) {
             val endSessionIntent = PendingIntent.getService(
@@ -546,6 +643,7 @@ class NovaVoiceService : Service() {
         hideMicIndicatorEverywhere()
         app.voiceCoordinator.endSession("Listening stopped")
         app.voiceCoordinator.setServiceRunning(false, "Listening stopped")
+        NovaControlSurfaceUpdater.refreshAll(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -565,6 +663,7 @@ class NovaVoiceService : Service() {
         }
         app.voiceCoordinator.endSession("Listening stopped")
         app.voiceCoordinator.setServiceRunning(false)
+        NovaControlSurfaceUpdater.refreshAll(this)
         serviceScope.cancel()
     }
 
@@ -573,6 +672,7 @@ class NovaVoiceService : Service() {
         const val ACTION_STOP = "com.nova.aakif.action.STOP"
         const val ACTION_LISTEN_NOW = "com.nova.aakif.action.LISTEN_NOW"
         const val ACTION_END_SESSION = "com.nova.aakif.action.END_SESSION"
+        const val ACTION_TOGGLE_MUTE = "com.nova.aakif.action.TOGGLE_MUTE"
         private const val NOTIFICATION_ID = 4101
 
         fun start(context: Context) {
@@ -587,6 +687,13 @@ class NovaVoiceService : Service() {
                 action = ACTION_LISTEN_NOW
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun toggleMute(context: Context) {
+            val intent = Intent(context, NovaVoiceService::class.java).apply {
+                action = ACTION_TOGGLE_MUTE
+            }
+            runCatching { context.startService(intent) }
         }
 
         fun stop(context: Context) {

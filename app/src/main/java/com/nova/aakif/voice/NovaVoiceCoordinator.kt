@@ -47,6 +47,7 @@ data class VoiceUiRuntimeState(
     val isSessionActive: Boolean = false,
     val sessionSecondsRemaining: Int = 0,
     val isPausedForCall: Boolean = false,
+    val isMicMuted: Boolean = false,
     val lastDraftedText: String = ""
 )
 
@@ -124,11 +125,48 @@ class NovaVoiceCoordinator(
     }
 
     fun setServiceRunning(running: Boolean, detail: String? = null) {
-        _state.value = _state.value.copy(
+        val current = _state.value
+        val muted = if (running) current.isMicMuted else false
+        _state.value = current.copy(
             isServiceRunning = running,
+            isMicMuted = muted,
             engineState = if (running) VoiceEngineState.WAKE_LISTENING else VoiceEngineState.IDLE,
-            statusDetail = detail ?: if (running) "Listening for wake word" else "Tap Mic to speak"
+            statusDetail = when {
+                !running -> detail ?: "Tap Mic to speak"
+                muted -> "Microphone muted"
+                else -> detail ?: "Listening for wake word"
+            }
         )
+    }
+
+    fun setMicMuted(muted: Boolean) {
+        val current = _state.value
+        if (current.isMicMuted == muted) return
+        if (muted) {
+            updateMicLevel(0f, force = true)
+            _state.value = current.copy(
+                isMicMuted = true,
+                partialTranscript = "",
+                engineState = if (current.isServiceRunning) VoiceEngineState.WAKE_LISTENING else VoiceEngineState.IDLE,
+                statusDetail = "Microphone muted"
+            )
+        } else {
+            val nextDetail = when {
+                current.isSessionActive -> "Listening..."
+                current.isServiceRunning -> "Listening for wake word"
+                else -> "Tap Mic to speak"
+            }
+            _state.value = current.copy(
+                isMicMuted = false,
+                statusDetail = nextDetail
+            )
+        }
+    }
+
+    fun toggleMicMuted(): Boolean {
+        val next = !_state.value.isMicMuted
+        setMicMuted(next)
+        return next
     }
 
     fun updateStatus(engineState: VoiceEngineState, detail: String, partial: String = "") {
@@ -501,6 +539,18 @@ class NovaVoiceCoordinator(
         val currentPending = _state.value.pendingConfirmation
         val currentDisambig = _state.value.disambiguation
         val currentDraft = _state.value.lastDraftedText
+
+        // Mute / Unmute microphone phrases
+        if (currentPending == null && ContinuousSessionHelper.isMuteMicPhrase(cleaned)) {
+            setMicMuted(true)
+            showOverlayBanner("Microphone muted")
+            return
+        }
+        if (currentPending == null && ContinuousSessionHelper.isUnmuteMicPhrase(cleaned)) {
+            setMicMuted(false)
+            showOverlayBanner("Microphone unmuted")
+            return
+        }
 
         // Session end phrases ("bas", "stop", "band karo") end active listening immediately
         if (currentPending == null && _state.value.isSessionActive && ContinuousSessionHelper.isSessionEndPhrase(cleaned)) {

@@ -108,8 +108,9 @@ private fun SiriWakeOverlayHost(
     val isActive = voiceState.engineState == com.nova.aakif.voice.VoiceEngineState.CAPTURING_COMMAND ||
         voiceState.engineState == com.nova.aakif.voice.VoiceEngineState.PROCESSING ||
         voiceState.isSessionActive ||
+        voiceState.isMicMuted ||
         voiceState.pendingConfirmation != null
-    val micLevel = if (isActive) {
+    val micLevel = if (isActive && !voiceState.isMicMuted) {
         viewModel.micLevel.collectAsStateWithLifecycle().value
     } else {
         0f
@@ -118,6 +119,7 @@ private fun SiriWakeOverlayHost(
         voiceState = voiceState,
         micLevelProvider = { micLevel },
         onStop = { viewModel.endActiveSession() },
+        onToggleMute = { viewModel.toggleMicMute() },
         onConfirm = { viewModel.confirmPending() },
         onCancel = { viewModel.cancelPending() },
         modifier = modifier
@@ -284,6 +286,7 @@ fun NovaApp(viewModel: NovaViewModel) {
                                         commandPreview = commandPreview,
                                         onMicTap = { viewModel.onMicTapped() },
                                         onToggleService = { viewModel.toggleWakeService() },
+                                        onToggleMute = { viewModel.toggleMicMute() },
                                         onDownloadVosk = { viewModel.downloadVoskPack(settings.voskVariant) },
                                         onCancelVoskDownload = { viewModel.cancelDownload(settings.voskVariant.id) },
                                         onSelectSpeechLanguage = { viewModel.setActiveSpeechLanguage(it) },

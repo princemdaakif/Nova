@@ -10,4 +10,9 @@
     <string name="notif_channel_boot_desc">Tap-to-start notification after device reboot when Android restricts background mic launch</string>
     <string name="notif_channel_downloads">Nova Model Downloads</string>
     <string name="notif_channel_downloads_desc">Progress for offline speech language pack downloads</string>
+    <string name="qs_tile_label">Nova</string>
+    <string name="widget_description">Start, mute, or talk to Nova offline right from your home screen.</string>
+    <string name="widget_status_default">Offline • Tap Start</string>
+    <string name="widget_btn_talk">Talk</string>
+    <string name="widget_btn_start">Start</string>
 </resources>

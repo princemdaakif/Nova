@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Shield
@@ -109,6 +110,7 @@ fun HomeScreen(
     commandPreview: CommandPreviewResult? = null,
     onMicTap: () -> Unit,
     onToggleService: () -> Unit,
+    onToggleMute: () -> Unit = {},
     onDownloadVosk: () -> Unit = {},
     onCancelVoskDownload: () -> Unit = {},
     onSelectSpeechLanguage: (String) -> Unit,
@@ -223,6 +225,7 @@ fun HomeScreen(
                 activeVoskStatus = activeVoskStatus,
                 onMicTap = onMicTap,
                 onToggleService = onToggleService,
+                onToggleMute = onToggleMute,
                 onDownloadVosk = onDownloadVosk,
                 onCancelVoskDownload = onCancelVoskDownload,
                 onOpenVoiceLock = onOpenVoiceLock,
@@ -636,6 +639,7 @@ private fun MicHeroCard(
     activeVoskStatus: PackStatus,
     onMicTap: () -> Unit,
     onToggleService: () -> Unit,
+    onToggleMute: () -> Unit,
     onDownloadVosk: () -> Unit,
     onCancelVoskDownload: () -> Unit,
     onOpenVoiceLock: () -> Unit,
@@ -808,12 +812,35 @@ private fun MicHeroCard(
                 }
             }
 
-            // Foreground Wake Word Service control
+            // Foreground Wake Word Service controls (Start/Stop + Joyride-style Mute/Unmute)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (voiceState.isServiceRunning) {
+                    FilledTonalButton(
+                        onClick = onToggleMute,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = if (voiceState.isMicMuted) {
+                                NovaWarning.copy(alpha = 0.24f)
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            }
+                        ),
+                        modifier = Modifier.testTag("toggle_mute_mic_button")
+                    ) {
+                        Icon(
+                            imageVector = if (voiceState.isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                            contentDescription = null,
+                            tint = if (voiceState.isMicMuted) NovaWarning else MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (voiceState.isMicMuted) "Unmute" else "Mute")
+                    }
+                }
+
                 FilledTonalButton(
                     onClick = onToggleService,
                     colors = ButtonDefaults.filledTonalButtonColors(
@@ -833,7 +860,7 @@ private fun MicHeroCard(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (voiceState.isServiceRunning) {
-                            "${strings.stopWakeService} (\"${settings.wakeWord}\")"
+                            strings.stopWakeService
                         } else {
                             "${strings.startWakeService} (\"${settings.wakeWord}\")"
                         }
